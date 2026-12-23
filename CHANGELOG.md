@@ -8,6 +8,10 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`start --cdp-port` no longer leaves a copy of Chrome behind on macOS.** At every launch Chrome clones its app bundle into `com.google.Chrome.code_sign_clone` in the user temp folder, and a Chrome that is killed never removes its clone, so the copies piled up with each session. The pre-launched Chrome now starts with the `MacAppCodeSignClone` feature disabled and makes no clone. Clones left by earlier versions stay until you delete them. (`lib/src/commands/start_command.dart`)
+
 ## [1.1.0] - 2026-11-18
 
 ### Added

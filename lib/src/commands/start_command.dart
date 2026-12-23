@@ -716,11 +716,15 @@ final class StartCommand extends DowelCommand {
       '--disable-save-password-bubble',
       '--password-store=basic',
       '--use-mock-keychain',
+      // MacAppCodeSignClone: on macOS Chrome copies its own bundle into the
+      // user temp folder at every launch and a killed Chrome never removes
+      // it, so each `start` would leave one behind.
       '--disable-features=AutofillServerCommunication,PasswordLeakDetection,'
           'PasswordManagerOnboarding,Translate,MediaRouter,OptimizationHints,'
           'InterestFeedContentSuggestions,CalculateNativeWinOcclusion,'
           'GlobalMediaControls,DestroyProfileOnBrowserClose,'
-          'AcceptCHFrame,AvoidUnnecessaryBeforeUnloadCheckSync',
+          'AcceptCHFrame,AvoidUnnecessaryBeforeUnloadCheckSync,'
+          'MacAppCodeSignClone',
       // Misc noise suppression. None of these change user-observable app
       // behavior; they only quiet Chrome internals so automation is clean.
       '--disable-translate',
