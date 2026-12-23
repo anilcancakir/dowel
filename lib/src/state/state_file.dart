@@ -29,6 +29,9 @@ import 'package:meta/meta.dart';
 /// - `stdinPipe` (string, required): path to the FIFO `flutter run`'s stdin
 ///   reads from. `reload` and `hot-restart` write `r` / `R` into it, so a
 ///   hand-written state without this key cannot hot restart
+/// - `reportReady` (bool, optional): `flutter run` logs `ready` after each key
+///   it handled, which is where `reload` and `hot-restart` read the verdict;
+///   absent on a session an older dowel started
 /// - `stdinHolderPid` (int, required): PID of the process holding the FIFO
 ///   open for writing, reaped by `stop`
 /// - `booting` (bool, optional): present and true only between the spawn and

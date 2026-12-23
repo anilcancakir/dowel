@@ -42,6 +42,7 @@ dowel is a command framework plus a substrate that drives a running Flutter app.
 | Denied tools never reach `registerTool`; deny beats allow and denies union across layers | A denied tool must not leak at dispatch | `test/mcp/mcp_server_test.dart`, `test/mcp/mcp_filter_config_test.dart` |
 | Only names in `_safeDowelCommandNames` become `dowel_*` tools; interactive, codegen, `mcp:*` and installer commands stay out | They need a TTY or recurse into the MCP server, and an allowlist keeps a new builtin off the model surface by default | `test/mcp/mcp_server_test.dart` (`substrate commands surface as dowel_* MCP tools`) |
 | `DowelApplication._runWithConnected` and the commands that read the session (`stop`, `status`, `reload`, `hot-restart`) refuse a session that belongs to another project | Without it every command succeeds against the wrong app | `test/state/session_ownership_test.dart`, `test/commands/stop_command_ownership_test.dart` |
+| `reload` and `hot-restart` exit 0 only on a verdict read from the log: a success line and no failure before the `ready` line `--report-ready` adds | On a device `R` prints "Restarted application" before the failure text, so a written key or that line alone reported success while the app ran old code | `test/commands/hot_restart_command_test.dart`, `test/commands/reload_command_test.dart` |
 | Two projects never share a session file | A shared slot made the second `start` hijack the first | `test/state/state_file_session_test.dart` |
 | `lib/dowel.dart` lists its exports with `show`, and an exported concrete class is `final` unless plugins extend it | A symbol in the barrel is a promise to plugins; an open class makes every new method a breaking change | `rg -n "^export '[^']+';$" lib/dowel.dart` prints only `install_manifest.dart` and `install_operation.dart` |
 | An install record carries `version: 1`, project-relative `stubHashes` keys and a `preExisting` flag on each dependency addition; a record without the version is refused, never read | Absolute keys tied a record to one checkout, and without the flag uninstall removed a dependency the project had before the install | `test/installer/conflict_detector_test.dart`, `test/installer/install_transaction_test.dart`, `test/installer/manifest_installer_test.dart` |
@@ -67,6 +68,12 @@ Plugin install to registry (`plugin:install <name>`):
 2. `PluginInstaller.commit` hands them to `InstallTransaction.commit`, which checks conflicts through `ConflictDetector` against the record `readInstallRecord` returns, stages, swaps `.tmp` files in and writes the record.
 3. `_registerDowelProvider` adds the plugin to `.dowel/plugins.json` (`PluginsRegistryFile.addPlugin`); `PluginsRefreshCommand` regenerates `lib/app/_plugins.g.dart` and purges `CliBundleCache`.
 4. On the next run the consumer wrapper imports that barrel, and each plugin's `DowelServiceProvider` contributes `commands()` and `mcpTools()`.
+
+Hot reload and hot restart (`reload`, `hot-restart`):
+
+1. `FlutterKeystroke.run` (`lib/src/commands/reload_command.dart`) reads `StateFile`, runs `sessionOwnershipError` and calls `FlutterKeystroke.send`, which refuses a profile build and a dead pid.
+2. `send` notes the length of `flutter-dev.log` beside `stdinPipe`, then writes the key to the FIFO.
+3. It polls the log from that length, within one 40 s budget, and judges at the `ready` line; a session without `reportReady` is judged once the success line has stood for a short grace. It returns a `KeystrokeResult` (outcome, message, new log lines), so Dart callers need no output parsing.
 
 MCP tool call:
 

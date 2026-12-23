@@ -646,6 +646,7 @@ void main() {
       expect(shPayload, contains('-d web-server'));
       expect(shPayload, contains('--web-experimental-hot-reload'));
       expect(shPayload, contains('--host-vmservice-port=8181'));
+      expect(shPayload, contains('--report-ready'));
 
       // 3. State file written; vmServicePort defaults to 8181.
       final state = await StateFile.read();
@@ -658,6 +659,7 @@ void main() {
       );
       expect(state['vmServiceUri'], 'ws://127.0.0.1:8181/abc/ws');
       expect(state['vmServicePort'], 8181);
+      expect(state['reportReady'], isTrue);
 
       // 4. Page.navigate was sent.
       expect(navigateCalls, hasLength(1));

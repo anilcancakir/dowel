@@ -161,6 +161,13 @@ terminal. Updates code in place; widget state is preserved.
 Faster than `dowel_restart` but does not pick up changes to `initState` or constructor
 bodies.
 
+The call waits up to 40 seconds for Flutter's answer. Exit 0 means Flutter reloaded, and the result
+carries its `Reloaded` line. Exit 1 means the app does not run the new code; the result carries what
+Flutter logged after the key, such as the compiler error. Exit 75 means the outcome is unknown: read
+[dowel_logs](#dowel_logs), then call again. A profile build is refused, because Flutter ignores the
+key there; use [dowel_restart](#dowel_restart). The exit codes are listed under
+[Lifecycle](../commands/index.md#lifecycle).
+
 No parameters.
 
 ### dowel_hot_restart
@@ -171,6 +178,8 @@ Sends `R` to the stdin of the running `flutter run` process (the same FIFO as `d
 tears down the widget tree and rebuilds from `main()` while keeping the Dart VM alive. Faster than a full process restart; slower than hot reload. Use
 when hot reload cannot pick up the change (e.g. changes to `StatefulWidget.createState`,
 `didChangeDependencies`, or provider boot logic).
+
+It waits for Flutter's answer and exits like [dowel_reload](#dowel_reload).
 
 No parameters.
 

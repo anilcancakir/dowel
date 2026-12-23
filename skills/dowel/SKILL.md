@@ -87,7 +87,7 @@ dowel_tinker { eval: "MyService.instance.state.toString()" }                read
 
 `device` defaults to `chrome` (web, port 3100); pass `macos` for desktop or an adb serial for Android.
 
-Hot reload after an edit: `dowel_reload` exits 0 once the keystroke is written, before Flutter finishes, so read the log file for the expected line, then `dowel_tinker` to confirm. If reload fails (a const constructor change, a build error during reassemble) use `dowel_hot_restart`; if that fails, `dowel_restart`.
+Hot reload after an edit: `dowel_reload` exits 0 only when Flutter reloaded. Exit 1 carries what Flutter logged; exit 75 means the outcome is unknown, so read the log and call again. If reload fails (a const constructor change, a build error during reassemble) use `dowel_hot_restart`; if that fails, `dowel_restart`.
 
 CLI-only work from Bash:
 

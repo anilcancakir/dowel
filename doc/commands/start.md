@@ -75,6 +75,7 @@ The command returns as soon as all of it is gone (about 15 seconds at worst per 
 
 ```json
 {
+  "reportReady": true,
   "pid": 12345,
   "stdinPipe": "/Users/you/.dowel/sessions/3f9a1c5e7b20/flutter-dev.fifo",
   "stdinHolderPid": 12344,
@@ -96,6 +97,7 @@ Field reference:
 | Field | Type | Notes |
 |:---|:---|:---|
 | `pid` | int | PID of the `flutter run` process. `stop` reads its process group from it and stops the whole group. |
+| `reportReady` | bool | `true` when `flutter run` got `--report-ready` and so logs `ready` after each key it handled. `reload` and `hot-restart` read their verdict there. |
 | `stdinPipe` | string | Absolute path to the FIFO. `reload` and `hot-restart` write `r\n` / `R\n` here. |
 | `stdinHolderPid` | int | PID of the `tail -f /dev/null` holder that keeps the FIFO write-end open. It shares the tool's process group, so it stops with it; `stop` also signals it directly. |
 | `vmServiceUri` | string | Canonical `ws://host:port/<token>/ws` URI. All connected-mode tools open this WebSocket. |

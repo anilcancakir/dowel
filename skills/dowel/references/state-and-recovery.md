@@ -32,13 +32,16 @@ dowel keeps mutable state outside the source tree: the session directory `~/.dow
 | `device`, `profile`, `startedAt`, `projectRoot` | Target device, `debug` or `static`, ISO 8601 time, absolute project path |
 | `chromePid`, `tmpProfileDir`, `cdpPort` | Set by `start --cdp-port`, null otherwise |
 | `flutterArgs` | The `--flutter-arg` values; absent when there were none |
+| `reportReady` | True when `flutter run` got `--report-ready` and so logs `ready` after each key it handled; `reload` and `hot-restart` read the verdict there. Absent on a session from an older dowel |
 
 `restart` stops, then starts again with the prior session's device, `webPort`, `vmServicePort`, `cdpPort`, `flutterArgs` and `profile: static`; an explicit flag wins. It refuses to go on when `stop` refuses, and a failed relaunch leaves no app, so do not restart blind in a worktree. Over MCP `dowel_restart` takes the same options and an omitted one keeps the prior value: to change the device, `dowel_restart { device }`. Read the file through `dowel_status`, which adds an `alive` probe.
 
 ## FIFO model
 
 - `start` creates the FIFO with `mkfifo`, starts a holder (`tail -f /dev/null > fifo`) so the write end stays open, and runs `nohup flutter run < fifo`.
-- `reload` writes `r`, `hot-restart` writes `R`, through shell redirection (`printf`): Dart's `File.open` rejects a FIFO. Both exit 0 once the keystroke is written, before Flutter finishes; read the log for the effect.
+- `reload` writes `r`, `hot-restart` writes `R`, through shell redirection (`printf`): Dart's `File.open` rejects a FIFO. Both then follow `flutter-dev.log` beside the FIFO for at most 40 s. Exit 0: Flutter printed its `Reloaded` or `Restarted` line and no failure. Exit 1: the app does not run the new code (compile error, `No client connected`, `flutter run` gone, log truncated by another `start`), with the new log lines in the output. Exit 75: no verdict in time, or Flutter was still busy with an earlier key and may have dropped this one; read the log and run it again.
+- Do not judge a hot restart from the log by its `Restarted application in Nms.` line alone: on a device Flutter prints it before `Try again after fixing the above error(s).`
+- Both refuse a profile build (`profile: static` on a non-browser device, or `--profile` in `flutterArgs`): Flutter ignores the keys there, so use `restart`.
 - `stop` stops the flutter process group (the holder shares it), deletes the FIFO and terminates the holder.
 - `dowel_stop` with no session is a no-op that exits 0. A hard-killed `flutter run` can leave `state.json` without its FIFO: `reload` then exits 2 with `Pipe missing: <path>`. Recover with `dowel_restart`, or `dowel_stop` then `dowel_start`.
 - Windows has no `mkfifo`, so the lifecycle commands fail there; there is no agent-side recovery.

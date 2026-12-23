@@ -344,6 +344,9 @@ final class StartCommand extends DowelCommand {
       if (webExperimentalHotReload) '--web-experimental-hot-reload',
       '--host-vmservice-port=$vmServicePort',
       if (!ddsOn) '--no-dds',
+      // Flutter prints `ready` after each key it handled, which is how
+      // `reload` and `hot-restart` know when to read the verdict.
+      '--report-ready',
       if (profileStatic &&
           !browserDevices.contains(device) &&
           !extra.contains('--profile'))
@@ -386,6 +389,15 @@ final class StartCommand extends DowelCommand {
       // "nothing to carry"; an empty list would be a value it has to decide
       // what to do with.
       if (flutterArgs.isNotEmpty) 'flutterArgs': flutterArgs,
+      // The caller's arguments follow `--report-ready` in the argv and the
+      // last occurrence of a flag wins, so one of them can switch it off.
+      'reportReady':
+          flutterArgs.lastWhere(
+            (String arg) =>
+                arg == '--report-ready' || arg == '--no-report-ready',
+            orElse: () => '--report-ready',
+          ) ==
+          '--report-ready',
       'pid': pid,
       'stdinPipe': stdinPipe,
       'stdinHolderPid': stdinHolderPid,
