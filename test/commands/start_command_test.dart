@@ -628,6 +628,16 @@ void main() {
       expect(chromeArgs, contains('--remote-allow-origins=*'));
       expect(chromeArgs.any((a) => a.startsWith('--user-data-dir=')), isTrue);
       expect(chromeArgs, contains('about:blank'));
+      // Chrome honours only the last --disable-features, so there must be
+      // exactly one and it must carry the code-sign clone switch.
+      final disabledFeatures = chromeArgs
+          .where((a) => a.startsWith('--disable-features='))
+          .toList();
+      expect(disabledFeatures, hasLength(1));
+      expect(
+        disabledFeatures.single.split('=').last.split(','),
+        contains('MacAppCodeSignClone'),
+      );
 
       // 2. flutter wrapper carries -d web-server + --web-experimental-hot-reload
       //    + the default --host-vmservice-port=8181 (silent remap from chrome).
