@@ -52,11 +52,22 @@ dart run dowel start [--device=<target>] [--port=<n>] [--vm-service-port=<n>]
 <a name="behavior"></a>
 ## Behaviour
 
+**One app per project.** Before it touches the log, the FIFO or Chrome, `start` reads this project's own session (or the one named with `--state=<path>` or `DOWEL_STATE_FILE`). The shared pointer is not consulted, so another project's app never blocks a start.
+
+| Session found | What `start` does | Exit code |
+|:---|:---|:---|
+| None | Starts the app. | `0` once it is up |
+| `flutter run` alive, app up | Starts nothing and names `hot-restart`, `restart` and `stop`. | `1` |
+| `flutter run` alive, still building | Starts nothing and points at `status`. | `75` |
+| `flutter run` gone, or its pid reused by a newer process | Runs the cleanup of `stop` on that session, then starts the app. | `0` once it is up |
+
+A lock on `~/.dowel/sessions/<hash>/start.lock` covers the time between that check and the first write of the new session, so two starts at the same moment launch one app and the other exits `75`. The operating system drops the lock when its holder dies. The empty file stays on disk; do not delete it while a `start` runs.
+
 **FIFO stdin channel.** Before launching Flutter, `start` calls `mkfifo` to create a named pipe at `~/.dowel/sessions/<hash>/flutter-dev.fifo`. A background `tail -f /dev/null` process holds the write end of the FIFO open permanently, preventing `flutter run`'s stdin from receiving EOF when no keystroke sender is active. `flutter run` is then launched with the FIFO as its stdin, so the `reload` and `hot-restart` commands can send `r` or `R` into the pipe and trigger flutter_tools' own handler. This approach works on every device target (web, desktop, mobile) because it routes through `flutter_tools` rather than raw VM Service RPCs, which the Chrome `dwds` bridge rejects.
 
 **Detached spawn and URI scrape.** The shell one-liner run by `start` launches both background processes (`tail` holder and `flutter run`) and echoes their PIDs in `HOLDER=<n>` / `FLUTTER=<n>` format. `start` captures those PIDs from the wrapper's stdout, then polls the log file at `~/.dowel/sessions/<hash>/flutter-dev.log` every 250 ms until it finds a line matching either the web format (`Debug service listening on ws://...`) or the desktop/mobile format (`Dart VM Service on <Platform> is available at: http://...`). `http://` and `https://` URIs are normalised to their `ws://` and `wss://` equivalents and a `/ws` suffix is appended when missing.
 
-**State file write.** After the URI is confirmed, `start` writes this project's session state atomically (`.tmp` + rename) with the full process inventory: PIDs, FIFO path, VM Service URI, web port, device target, profile mode, project root, and a UTC `startedAt` timestamp. The MCP server (`mcp:serve`) reads this file at startup to discover the running app; `stop` reads it to find the app to stop; `status` reads it to report the live process.
+**State file write.** As soon as the child PIDs are known, on the `--cdp-port` branch too, `start` writes this project's session with `booting: true`, so an app whose start was cut short can still be found and stopped. After the URI is confirmed, it writes the complete session atomically (`.tmp` + rename) with the full process inventory: PIDs, FIFO path, VM Service URI, web port, device target, profile mode, project root, and a UTC `startedAt` timestamp. The MCP server (`mcp:serve`) reads this file at startup to discover the running app; `stop` reads it to find the app to stop; `status` reads it to report the live process.
 
 **One process group per app.** The wrapper shell is spawned in Dart's detached mode, which calls `setsid()`, so the `tail` holder, the flutter tool and every child the tool starts (`frontend_server`, the web server, `adb` or `iproxy` helpers) share a process group of their own, separate from the caller's. Chrome, launched detached by `--cdp-port`, gets its own group the same way. `stop`, `restart` and a failed `--cdp-port` start stop an app through that group:
 
@@ -99,7 +110,7 @@ Field reference:
 | `pid` | int | PID of the `flutter run` process. `stop` reads its process group from it and stops the whole group. |
 | `reportReady` | bool | `true` when `flutter run` got `--report-ready` and so logs `ready` after each key it handled. `reload` and `hot-restart` read their verdict there. |
 | `stdinPipe` | string | Absolute path to the FIFO. `reload` and `hot-restart` write `r\n` / `R\n` here. |
-| `stdinHolderPid` | int | PID of the `tail -f /dev/null` holder that keeps the FIFO write-end open. It shares the tool's process group, so it stops with it; `stop` also signals it directly. |
+| `stdinHolderPid` | int | PID of the `tail -f /dev/null` holder that keeps the FIFO write-end open. It shares the tool's process group, so it stops with it; `stop` also signals it directly, unless the number now belongs to a newer process. |
 | `vmServiceUri` | string | Canonical `ws://host:port/<token>/ws` URI. All connected-mode tools open this WebSocket. |
 | `webPort` | int | `--web-port` value forwarded to Flutter. Chrome only; ignored for other targets. |
 | `flutterArgs` | list | The `--flutter-arg` values this session was started with. Absent when there were none. `restart` reads it so the relaunched app keeps the build configuration the running one had; a dropped define compiles clean and behaves differently, where a dropped port at least refuses to bind. |
@@ -109,7 +120,7 @@ Field reference:
 | `projectRoot` | string | Absolute path to the working directory at invocation time. |
 | `device` | string | The `--device` value passed to this run. |
 | `chromePid` | int or null | PID of the Chrome process pre-launched by `--cdp-port`; `null` on non-CDP runs. `stop` reaps it. |
-| `tmpProfileDir` | string or null | Chrome temporary profile directory created by `--cdp-port`; `null` otherwise. `stop` deletes it. |
+| `tmpProfileDir` | string or null | Chrome temporary profile directory created by `--cdp-port`; `null` otherwise. `stop` deletes it, unless the CDP port is still bound afterwards: the directory is named after the port, so another session's Chrome may be running on it. |
 | `cdpPort` | int or null | The `--cdp-port` value when CDP is enabled; `null` otherwise. Preserved across `restart` (forwarded into the next `start` before `stop` deletes this file). |
 
 <a name="examples"></a>
@@ -158,6 +169,8 @@ Allows up to 180 seconds for the VM Service URI to appear in the log. Use this w
 <a name="troubleshooting"></a>
 ## Troubleshooting
 
+**`This project already has a running app` (exit 1).** `start` found a live session of this project and left it alone. Run `hot-restart` to load new code, `restart` to relaunch the app, or `stop` first when you want to start it with other options that `restart` does not take.
+
 **Port already in use (`--port` collision).** If another process holds the web port, `flutter run` exits immediately and the log file shows `Error: Address already in use`. Pick a free port with `--port=<n>` or stop the occupying process with `lsof -ti:<port> | xargs kill`.
 
 **`mkfifo` permission denied.** `start` creates the FIFO at `~/.dowel/sessions/<hash>/flutter-dev.fifo`. If `~/.dowel/` was created by a previous run with different ownership or mode bits, `mkfifo` fails. Fix the owner or mode of that session directory (`chmod -R u+rwx ~/.dowel/sessions/<hash>`), or remove only that project's directory (`rm -rf ~/.dowel/sessions/<hash>`) and run `dart run dowel start` again; the sessions of your other projects stay untouched. Note: `start` is POSIX-only (macOS/Linux). It will not work on Windows.
@@ -171,7 +184,7 @@ On the `--cdp-port` branch a timeout still fails the start with exit 1 and reaps
 
 **Connected command reports an unregistered extension (exit 75).** A connected command that calls `ctx.callExtension('ext.<name>')` before the app has registered that extension (the app is still booting, it is a release build, or the plugin is not installed in it) prints one line, `ext.<name> is not registered in the running app yet (...). Retry in a few seconds.`, and exits `75`. The JSON-RPC `-32601` error reaches the command as `ExtensionNotRegisteredException`, so a command that wants to wait for the extension can catch it without importing `package:vm_service`.
 
-**Web server not ready in time (`--cdp-port`).** On the `--cdp-port` branch `start` waits for the `is being served at` line before it navigates Chrome, and fails with `Timed out after <n>s waiting for "is being served at"`. The deadline is `--timeout`; raise it when the web compile is slow. When `flutter run` itself exits first, the wait ends at once with `flutter run exited before the web server was ready` and the first lines of the log, which is where a rejected option or a build error shows. `start` passes `--web-experimental-hot-reload` only on a Flutter SDK older than 3.48.0, because 3.48.0 (its pre-releases included) removed the option and `flutter run` rejects it. The failed start stops the flutter tool's and Chrome's process groups and waits for their ports, so a retry straight after it does not collide with the leftovers.
+**Web server not ready in time (`--cdp-port`).** On the `--cdp-port` branch `start` waits for the `is being served at` line before it navigates Chrome, and fails with `Timed out after <n>s waiting for "is being served at"`. The deadline is `--timeout`; raise it when the web compile is slow. When `flutter run` itself exits first, the wait ends at once with `flutter run exited before the web server was ready` and the first lines of the log, which is where a rejected option or a build error shows. `start` passes `--web-experimental-hot-reload` only on a Flutter SDK older than 3.48.0, because 3.48.0 (its pre-releases included) removed the option and `flutter run` rejects it. The failed start stops the flutter tool's and Chrome's process groups, waits for their ports and deletes the session, so a retry straight after it does not collide with the leftovers. A flutter tool that outlives `SIGKILL` keeps its session, so `stop` can be run on it.
 
 **CDP port already in use (`--cdp-port` collision).** When the configured CDP port is held by another process, `start` exits immediately before launching Chrome and emits: `CDP port <n> is already in use; pass --cdp-port <free-port> or free it before running start.` Choose a free port (for example `--cdp-port=9224`) or kill the occupying process with `lsof -ti:<port> | xargs kill`.
 

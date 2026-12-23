@@ -77,6 +77,11 @@ Starts the Flutter app in debug mode and records the process PID and VM Service 
 this project's session file. Once it exists the plugin tools (tapir, crumbs,
 tinker) can connect to the running VM.
 
+The call launches nothing when this project already has a live app. It exits `1` when the app is up:
+use `dowel_hot_restart`, `dowel_restart` or `dowel_stop`. It exits `75` while the app is still building:
+follow `dowel_status`. A session whose app is gone is cleared first, and another project's app never
+blocks the call.
+
 | Parameter | Type | Default | Description |
 |:---|:---|:---|:---|
 | `device` | string | `chrome` | Flutter device id. Common values: `chrome` (web), `macos` (desktop), `<adb-serial>` (Android), or any id from `flutter devices`. |

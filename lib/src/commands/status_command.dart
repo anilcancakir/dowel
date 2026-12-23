@@ -57,9 +57,14 @@ class StatusCommand extends DowelCommand {
     );
     if (state['booting'] == true) {
       ctx.output.warning(
-        'The app is running but its start did not finish recording: no '
-        'vmServiceUri yet. Connected commands recover it from the session '
-        'log on their next call, or re-run `dowel start`.',
+        alive
+            ? 'flutter run is alive but its start did not finish recording: no '
+                  'vmServiceUri yet. While it builds, wait and run '
+                  '`dowel status` again; once the build is done, the next '
+                  'connected command reads the URI from the session log.'
+            : 'The start did not finish recording and its flutter run is gone. '
+                  'Read `dowel logs` for the reason; `dowel start` clears this '
+                  'session and starts again.',
       );
     }
     if (foreign != null) ctx.output.warning(foreign);

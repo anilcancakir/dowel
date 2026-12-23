@@ -291,6 +291,27 @@ void main() {
         expect(result.listingError, isA<FormatException>());
       },
     );
+
+    test('startedAfter tells a reused pid apart without a signal', () async {
+      final _FakeProcessTable table = _FakeProcessTable(
+        <int, int>{200: 190},
+        ageSeconds: <int, int>{200: 60},
+      );
+      final ProcessGroupReaper reaper = _reaperFor(table);
+      final DateTime now = DateTime.now();
+
+      expect(
+        await reaper.startedAfter(200, now.subtract(const Duration(hours: 1))),
+        isTrue,
+      );
+      expect(await reaper.startedAfter(200, now), isFalse);
+      expect(
+        await reaper.startedAfter(999, now),
+        isFalse,
+        reason: 'a pid that is gone was not reused',
+      );
+      expect(table.signals, isEmpty);
+    });
   });
 }
 

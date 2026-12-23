@@ -30,7 +30,8 @@ dowel is a command framework plus a substrate that drives a running Flutter app.
 
 ### `lib/src/state/`
 
-- Owns: the per-project session (state, log and FIFO under `~/.dowel/sessions/<hash>/`) and `sessionOwnershipError`; everything that needs a running app resolves it through `StateFile`.
+- Owns: the per-project session (state, log and FIFO under `~/.dowel/sessions/<hash>/`) and `sessionOwnershipError`; everything that needs a running app resolves it through `StateFile`. `StartLock` (`start_lock.dart`) holds `start.lock` beside them while a `start` has no record to show yet.
+- Must not: open, read or delete `start.lock` outside `StartLock`; closing any descriptor of it drops the process's lock.
 
 ## Invariants
 
@@ -44,6 +45,8 @@ dowel is a command framework plus a substrate that drives a running Flutter app.
 | `DowelApplication._runWithConnected` and the commands that read the session (`stop`, `status`, `reload`, `hot-restart`) refuse a session that belongs to another project | Without it every command succeeds against the wrong app | `test/state/session_ownership_test.dart`, `test/commands/stop_command_ownership_test.dart` |
 | `reload` and `hot-restart` exit 0 only on a verdict read from the log: a success line and no failure before the `ready` line `--report-ready` adds | On a device `R` prints "Restarted application" before the failure text, so a written key or that line alone reported success while the app ran old code | `test/commands/hot_restart_command_test.dart`, `test/commands/reload_command_test.dart` |
 | Two projects never share a session file | A shared slot made the second `start` hijack the first | `test/state/state_file_session_test.dart` |
+| `start` never launches over a live session of its own project, and reads that session without the pointer fallback | A second start truncated the live log, replaced the FIFO and the record and left the first app with nothing able to find it; through the pointer a sibling's app would block a start | `test/commands/start_command_early_state_test.dart`, `test/state/start_lock_test.dart` |
+| A `start` that waited deletes or completes the session only while it still records its own pid | `restart` from another shell replaces the session during the wait, and the log both write to is the same file | `test/commands/start_command_early_state_test.dart`, `test/commands/start_command_test.dart` (`session record`) |
 | `lib/dowel.dart` lists its exports with `show`, and an exported concrete class is `final` unless plugins extend it | A symbol in the barrel is a promise to plugins; an open class makes every new method a breaking change | `rg -n "^export '[^']+';$" lib/dowel.dart` prints only `install_manifest.dart` and `install_operation.dart` |
 | An install record carries `version: 1`, project-relative `stubHashes` keys and a `preExisting` flag on each dependency addition; a record without the version is refused, never read | Absolute keys tied a record to one checkout, and without the flag uninstall removed a dependency the project had before the install | `test/installer/conflict_detector_test.dart`, `test/installer/install_transaction_test.dart`, `test/installer/manifest_installer_test.dart` |
 | A failure after an editor-backed edit or a landed rename returns `InstallError(rolledBack: false)` and writes a partial record (`"partial": true`) that lists those edits and renamed files and keeps the ops and hashes of the record it replaces | Editors write through `dart:io` while staging, outside the `.tmp` rollback; claiming a rollback hid edits `plugin:uninstall` could not reach, and dropping the earlier record orphaned its files | `test/installer/install_transaction_test.dart` |
@@ -61,6 +64,13 @@ Command dispatch (`dart run dowel <cmd>`):
 2. When a consumer wrapper exists and the command is not in `_bypassDelegation` (`commands:refresh`, `install`, `plugins:refresh`: the commands that rewrite or replace the files the wrapper imports), it re-invokes `dart run :dispatcher <args>` and stops.
 3. Otherwise it fills a `DowelRegistry` from `_builtinCommands`, `baseProviders` and `autoProviders()`; `registerMcpToolsFor` runs only with `collectMcpTools`.
 4. `DowelApplication.dispatch` (`lib/src/console/dowel_application.dart`) parses with the command's `CommandSignature`, then switches on `command.boot`. `CommandBoot.connected` reads `StateFile`, runs `sessionOwnershipError`, restores `vmServiceUri` from the log when `start` was cut short (`vmServiceUriFromLog`), connects `VmServiceClient` and calls `handle`.
+
+Start (`start`):
+
+1. `StartCommand.handle` (`lib/src/commands/start_command.dart`) validates the options and takes `StartLock`; without it, exit 75.
+2. `_refuseOrClearSession` reads the project's own session. A live pid (`processAlive`, and `ProcessGroupReaper.startedAfter` against a reused number) refuses with 1, or 75 while booting; a dead one goes through `StopCommand.tearDown`.
+3. The plain or the CDP branch prepares the log and FIFO, spawns, writes `bootingState` once the pids are known and releases the lock.
+4. It waits for the VM Service URI and writes `readyState`. A failed CDP start reaps both process groups and deletes the record; a plain start that times out keeps it while `flutter run` is alive.
 
 Plugin install to registry (`plugin:install <name>`):
 

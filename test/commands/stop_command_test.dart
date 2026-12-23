@@ -369,6 +369,13 @@ void main() {
         isNot(contains(_FakeAppGroup.toolPid)),
       );
       expect(output.content, contains('started after this session'));
+      expect(
+        app.signals,
+        isEmpty,
+        reason:
+            'the holder pid was reused as well; `start` runs this cleanup '
+            'on its own, so a stale number must never be signalled',
+      );
       expect(File(StateFile.path).existsSync(), isFalse);
     });
 
@@ -500,6 +507,31 @@ void main() {
       expect(code, 0, reason: output.content);
       expect(app.signals.first, (-_FakeAppGroup.pgid, ProcessSignal.sigterm));
       expect(portProbes, <int>[9333, 9333]);
+    });
+
+    test('keeps the profile dir while something still holds the CDP '
+        'port', () async {
+      // The dir is named after the port, so once the recorded Chrome is gone a
+      // bound port means another session's Chrome is running on that dir.
+      useApp(_FakeAppGroup());
+      StopCommand.stopPortProbe = (int port) async => false;
+      final Directory profile = Directory('${tempHome.path}/chrome-9333')
+        ..createSync();
+      await StateFile.write(<String, dynamic>{
+        'chromePid': _FakeAppGroup.toolPid,
+        'cdpPort': 9333,
+        'tmpProfileDir': profile.path,
+        'projectRoot': Directory.current.path,
+      });
+
+      final BufferedOutput output = BufferedOutput();
+      final int code = await StopCommand().handle(
+        DowelContext.bare(MapInput(const {}), output),
+      );
+
+      expect(code, 0, reason: output.content);
+      expect(profile.existsSync(), isTrue);
+      expect(output.content, contains('Port 9333 is still bound'));
     });
   });
 

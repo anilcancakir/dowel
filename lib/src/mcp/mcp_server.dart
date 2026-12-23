@@ -622,10 +622,10 @@ final class McpServer extends MCPServer with ToolsSupport {
             '`dowel_restart`. For source-change reload call '
             '`dowel_reload` (state preserved) or `dowel_hot_restart` '
             '(state dropped).\n'
-            '- Check `dowel_status` first and call `dowel_stop` before '
-            'starting again: a second web start fails with "Port <n> is '
-            'already in use", and a second start on another device launches '
-            'a second app.';
+            '- Refused when this project already has a live app: exit 1 when '
+            'it is up (use dowel_hot_restart, dowel_restart or dowel_stop), '
+            'exit 75 while it is still building (follow dowel_status). A '
+            'session whose app is gone is cleared first.';
 
       case 'stop':
         return 'Stop the currently-running Flutter app and clear its state '
