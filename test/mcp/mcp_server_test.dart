@@ -1368,6 +1368,30 @@ void main() {
     );
   });
 
+  test('dowel_start and dowel_restart take headless and background', () async {
+    final registry = DowelRegistry()
+      ..registerAll(<DowelCommand>[
+        StartCommand(),
+        RestartCommand(),
+      ], providerName: 'dowel');
+    final harness = await _TestHarness.build(
+      registry: registry,
+      filter: McpFilterConfig.empty(),
+    );
+    addTearDown(harness.dispose);
+
+    for (final tool in (await harness.connection.listTools()).tools) {
+      final properties = (tool.inputSchema as Map)['properties'] as Map;
+      for (final name in <String>['headless', 'background']) {
+        expect(
+          (properties[name] as Map?)?['type'],
+          'boolean',
+          reason: '${tool.name}.$name',
+        );
+      }
+    }
+  });
+
   group('McpServer handshake order', () {
     test('sends no tools/list_changed before or after initialize', () async {
       final controller = StreamChannelController<String>(sync: true);

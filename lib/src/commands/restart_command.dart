@@ -13,9 +13,10 @@ import 'stop_command.dart';
 /// `StopCommand` deletes the session state, so everything the app was
 /// started with would be lost before `StartCommand` runs. `RestartCommand`
 /// reads the prior state first and carries the CDP port, the web port, the
-/// VM Service port, the device, the extra flutter arguments and the profile
-/// build mode across. An explicit flag on the restart
-/// invocation always wins over the carried value.
+/// VM Service port, the device, the extra flutter arguments, the profile
+/// build mode and the headless and background modes across. An explicit flag
+/// on the restart invocation always wins over the carried value, and a
+/// carried value wins over `DOWEL_HEADLESS` and `DOWEL_BACKGROUND`.
 ///
 /// Only the CDP port used to survive, and the other three mattered as much:
 /// a restart relaunched on web port 3100, which a sibling worktree usually
@@ -41,6 +42,8 @@ final class RestartCommand extends DowelCommand {
     'webPort',
     'vmServicePort',
     'device',
+    'headless',
+    'background',
     // Whatever the session was started with beyond this command's own flags.
     // A restart that dropped them relaunched the app in a different build
     // configuration from the one that was running, which is the failure this
@@ -117,6 +120,22 @@ final class RestartCommand extends DowelCommand {
           'build mode; a restart between two measurements that came back as a '
           'debug build would measure a different app from the first run.',
     );
+    parser.addFlag(
+      'headless',
+      defaultsTo: null,
+      negatable: true,
+      help:
+          'Run the pre-launched Chrome without a window. Needs a CDP port, '
+          'given here or kept. Omit to keep the previous session\'s mode.',
+    );
+    parser.addFlag(
+      'background',
+      defaultsTo: null,
+      negatable: true,
+      help:
+          'Keep a macOS app from coming to the front when flutter run '
+          'attaches to it. Omit to keep the previous session\'s mode.',
+    );
     parser.addMultiOption(
       'flutter-arg',
       // See `StartCommand.configure` for why the comma split is off.
@@ -136,7 +155,22 @@ final class RestartCommand extends DowelCommand {
     final priorState = await StateFile.read();
     final Map<String, Object?> carried = sessionOverridesFrom(priorState);
 
-    // 2. Stop the running app (deletes the session state). A non-zero exit
+    // 2. Refuse a flag the start half would refuse while the app still runs.
+    final String? refusedMode = StartCommand.modeRefusal(
+      ctx.input,
+      device:
+          (ctx.input.option('device') as String?) ??
+          carried['device'] as String? ??
+          'chrome',
+      hasCdpPort:
+          ctx.input.option('cdp-port') != null || carried['cdpPort'] != null,
+    );
+    if (refusedMode != null) {
+      ctx.output.error('$refusedMode Nothing was stopped.');
+      return 1;
+    }
+
+    // 3. Stop the running app (deletes the session state). A non-zero exit
     //    is a REFUSAL, not noise: `stop` returns 1 when the recorded session
     //    belongs to another project. Proceeding past it would relaunch this
     //    project on the OTHER project's ports and device, carried over by
@@ -145,7 +179,7 @@ final class RestartCommand extends DowelCommand {
     final int stopped = await StopCommand().handle(ctx);
     if (stopped != 0) return stopped;
 
-    // 3. Start again with the carried settings. An explicit flag on ctx
+    // 4. Start again with the carried settings. An explicit flag on ctx
     //    overrides the carried value inside StartCommand.handle (flag-wins).
     return StartCommand().handle(
       ctx,
@@ -154,6 +188,8 @@ final class RestartCommand extends DowelCommand {
       vmServicePort: carried['vmServicePort'] as int?,
       device: carried['device'] as String?,
       profileStatic: carried['profileStatic'] as bool?,
+      headless: carried['headless'] as bool?,
+      background: carried['background'] as bool?,
       // Through `List<String>.from` rather than a cast: the value came back
       // out of JSON, so it is a `List<dynamic>` whatever was written into it.
       flutterArgs: carried['flutterArgs'] == null

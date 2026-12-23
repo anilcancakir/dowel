@@ -53,6 +53,8 @@ import 'package:meta/meta.dart';
 /// - `chromePid` (int | null, D6 Chrome capture outcome)
 /// - `tmpProfileDir` (string | null, D6 Chrome capture outcome)
 /// - `cdpPort` (int | null, --cdp-port value passed to start; null when CDP not enabled)
+/// - `headless`, `background` (bool, optional): the window modes of `start`,
+///   recorded `false` too; absent on a session an older dowel started
 final class StateFile {
   StateFile._();
 

@@ -8,6 +8,12 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- **`start --headless` runs the pre-launched Chrome without a window.** It needs `--cdp-port`, adds `--headless=new --window-size=1440,900` to Chrome (the page is then 1440 by 757 px) and activates the page once after the navigation, because a Chrome started on `about:blank` leaves it without focus. `DOWEL_HEADLESS=1` turns it on for every start that can use it, and `--no-headless` wins over the variable. (`lib/src/commands/start_command.dart`, `lib/src/mcp/mcp_server.dart`)
+- **`start --device=macos --background` keeps the app from coming to the front.** Flutter brings a macOS app forward with `open <path>.app` when it attaches; dowel puts a small `open` script first on the `PATH` of that `flutter run`, which passes this one call on as `/usr/bin/open -g` and every other call unchanged. `DOWEL_BACKGROUND=1` turns it on for every start that can use it. (`lib/src/commands/start_command.dart`, `lib/src/mcp/mcp_server.dart`)
+- **`restart` keeps both modes and takes both flags.** The session records `headless` and `background`, `false` included, and the recorded value wins over the environment variables. A flag that cannot apply is refused before the running app is stopped. (`lib/src/commands/restart_command.dart`)
+
 ### Changed
 
 - **`start` refuses to run over a live session of the same project.** A second `start` launched another `flutter run`, emptied the live log and replaced the FIFO and the session record, so the first app kept running with nothing able to find it. `start` now reads this project's own session first (never the shared `~/.dowel/state.json` pointer, so another project's app does not block it): over a running app it exits 1 and names `hot-restart`, `restart` and `stop`, over one that is still building it exits 75 and points at `status`, and a session whose app is gone, a reused pid included, gets the cleanup of `stop` before the new app starts. A lock on `start.lock` in the session directory keeps two simultaneous starts apart. `status` and the connected commands no longer advise a second `start` while the app is building. (`lib/src/commands/start_command.dart`, `lib/src/state/start_lock.dart`, `lib/src/commands/stop_command.dart`, `lib/src/commands/status_command.dart`, `lib/src/console/dowel_application.dart`, `lib/src/commands/helpers/process_group_reaper.dart`, `lib/src/mcp/mcp_server.dart`)

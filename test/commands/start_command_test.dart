@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dowel/dowel.dart';
+import 'package:dowel/src/console/shell_quote.dart';
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 void main() {
@@ -2286,6 +2288,469 @@ void main() {
       });
     },
   );
+
+  group('StartCommand --headless and --background', () {
+    late Directory tempHome;
+    late List<List<String>> spawned;
+    late List<String> pageCalls;
+
+    setUp(() {
+      // The space proves the quoting inside `sh -c`.
+      tempHome = Directory.systemTemp.createTempSync('dowel start modes ');
+      StateFile.debugHomeOverride = tempHome.path;
+      StateFile.debugProjectRootOverride = Directory.current.path;
+      spawned = <List<String>>[];
+      pageCalls = <String>[];
+      StartCommand.startEnvironment = <String, String>{};
+      StartCommand.startIsMacOs = true;
+      // A failed start signals the fake pids, which may be real ones here.
+      StartCommand.cdpKillPid = (int _, [ProcessSignal _ = .sigterm]) => true;
+      StartCommand.cdpReapGrace = Duration.zero;
+      StartCommand.cdpTmpProfileDirRoot = tempHome.path;
+      StartCommand.cdpProcessRunner =
+          (
+            String executable,
+            List<String> arguments, {
+            String? workingDirectory,
+            Map<String, String>? environment,
+            bool includeParentEnvironment = true,
+            bool runInShell = false,
+            Encoding? stdoutEncoding,
+            Encoding? stderrEncoding,
+          }) async => switch (executable) {
+            'flutter' => ProcessResult(
+              0,
+              0,
+              '{"frameworkVersion":"3.50.0"}',
+              '',
+            ),
+            'chmod' => await Process.run(executable, arguments),
+            _ => ProcessResult(0, 1, '', ''),
+          };
+      StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
+      StartCommand.cdpPortProbe = (_) async => true;
+      StartCommand.cdpProcessStarter =
+          (
+            String executable,
+            List<String> arguments, {
+            String? workingDirectory,
+            ProcessStartMode? mode,
+          }) async {
+            spawned.add(<String>[executable, ...arguments]);
+            return executable == '/fake/chrome'
+                ? _SpyProcess(pid: 7777)
+                : _FakeFlutterProcess(holderPid: 4241, flutterPid: 4242);
+          };
+      StartCommand.cdpChromeProber = (_, _) async {};
+      StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
+      StartCommand.cdpChromeNavigator = (int port, String url) async {
+        pageCalls.add('navigate $port');
+      };
+      StartCommand.cdpPageActivator = (int port) async {
+        pageCalls.add('bringToFront $port');
+      };
+      StartCommand.cdpVmServiceScraper = (_) async =>
+          'ws://127.0.0.1:8181/abc/ws';
+      StartCommand.cdpFifoMaker = (String path) async {
+        File(path).writeAsStringSync('');
+      };
+    });
+
+    tearDown(() {
+      StateFile.debugHomeOverride = null;
+      StateFile.debugProjectRootOverride = null;
+      StateFile.pathOverride = null;
+      StartCommand.startEnvironment = Platform.environment;
+      StartCommand.startIsMacOs = Platform.isMacOS;
+      StartCommand.cdpKillPid = Process.killPid;
+      StartCommand.cdpReapGrace = const Duration(seconds: 5);
+      StartCommand.cdpTmpProfileDirRoot = null;
+      StartCommand.cdpProcessRunner = Process.run;
+      StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
+      StartCommand.cdpPortProbe = StartCommand.defaultPortProbe;
+      StartCommand.cdpProcessStarter = (exec, args, {workingDirectory, mode}) =>
+          Process.start(
+            exec,
+            args,
+            workingDirectory: workingDirectory,
+            mode: mode ?? ProcessStartMode.normal,
+          );
+      StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
+      StartCommand.cdpWebServerReadyWaiter = null;
+      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
+      StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
+      StartCommand.cdpVmServiceScraper = null;
+      StartCommand.cdpFifoMaker = null;
+      tempHome.deleteSync(recursive: true);
+    });
+
+    /// Runs `start` with [args] through the real parser, so an omitted flag is
+    /// what the CLI makes of it.
+    Future<({int code, String output})> start(
+      List<String> args, {
+      bool? headless,
+      bool? background,
+    }) async {
+      final parser = ArgParser();
+      StartCommand().configure(parser);
+      final output = BufferedOutput();
+      final int code = await StartCommand().handle(
+        DowelContext.bare(ArgvInput.parse(parser, args), output),
+        headless: headless,
+        background: background,
+      );
+      return (code: code, output: output.content);
+    }
+
+    List<String> chromeArgs() =>
+        spawned.firstWhere((List<String> argv) => argv.first == '/fake/chrome');
+
+    String shellPayload() =>
+        spawned.firstWhere((List<String> argv) => argv.first == 'sh')[2];
+
+    /// How often [text] mentions [needle].
+    int count(String text, String needle) => needle.allMatches(text).length;
+
+    group('headless', () {
+      test('adds the Chrome switches and one bringToFront after the '
+          'navigation, and records the mode', () async {
+        final result = await start(<String>['--headless', '--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(
+          chromeArgs(),
+          containsAll(<String>['--headless=new', '--window-size=1440,900']),
+        );
+        expect(chromeArgs().last, 'about:blank');
+        expect(pageCalls, <String>['navigate 9222', 'bringToFront 9222']);
+        final state = await StateFile.read();
+        expect(state!['headless'], isTrue);
+        expect(state['background'], isFalse);
+      });
+
+      test('a headed CDP start gets neither, and records false', () async {
+        final result = await start(<String>['--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs().join(' '), isNot(contains('--headless')));
+        expect(chromeArgs().join(' '), isNot(contains('--window-size')));
+        expect(pageCalls, <String>['navigate 9222']);
+        final state = await StateFile.read();
+        expect(state!['headless'], isFalse);
+        expect(state['background'], isFalse);
+      });
+
+      test('sends no bringToFront to the Chrome of a session that replaced '
+          'this one, which may be headed', () async {
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          final state = await StateFile.read();
+          await StateFile.write(<String, dynamic>{...state!, 'pid': 999});
+        };
+
+        final result = await start(<String>['--headless', '--cdp-port=9222']);
+
+        expect(result.code, 1);
+        expect(pageCalls, <String>['navigate 9222']);
+      });
+
+      test('without --cdp-port exits 1, spawns nothing, touches nothing and '
+          'says what to add', () async {
+        final result = await start(<String>['--headless']);
+
+        expect(result.code, 1);
+        expect(result.output, contains('--cdp-port'));
+        expect(spawned, isEmpty);
+        expect(tempHome.listSync(), isEmpty);
+      });
+
+      test('DOWEL_HEADLESS=1 is the default of a CDP start', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+
+        final result = await start(<String>['--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), contains('--headless=new'));
+        expect(result.output, isNot(contains('DOWEL_HEADLESS')));
+      });
+
+      test('--no-headless beats the variable', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+
+        final result = await start(<String>[
+          '--no-headless',
+          '--cdp-port=9222',
+        ]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), isNot(contains('--headless=new')));
+        expect((await StateFile.read())!['headless'], isFalse);
+      });
+
+      test('DOWEL_HEADLESS=1 without --cdp-port warns once and starts without '
+          'it', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+
+        final result = await start(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(count(result.output, 'DOWEL_HEADLESS'), 1);
+        expect((await StateFile.read())!['headless'], isFalse);
+      });
+
+      test('a value a restart carried beats the variable', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+
+        final result = await start(<String>[
+          '--cdp-port=9222',
+        ], headless: false);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), isNot(contains('--headless=new')));
+      });
+    });
+
+    group('background', () {
+      test('puts the open script first on the PATH of flutter run only, from '
+          'a session path with a space', () async {
+        final result = await start(<String>['--device=macos', '--background']);
+        expect(result.code, 0, reason: result.output);
+        final state = await StateFile.read();
+        expect(state!['background'], isTrue);
+        expect(state['headless'], isFalse);
+
+        // Run the real payload with stand-ins for `flutter` and `tail`.
+        final stubs = Directory('${tempHome.path}/stubs')..createSync();
+        final File tail = File('${stubs.path}/tail')
+          ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+        final File flutter = File('${stubs.path}/flutter')
+          ..writeAsStringSync(
+            '#!/bin/sh\ncommand -v open\nprintf "%s\\n" "\$PATH"\n',
+          );
+        await Process.run('chmod', <String>['755', tail.path, flutter.path]);
+        final String path = '${stubs.path}:/usr/bin:/bin';
+        final ProcessResult ran = await Process.run(
+          '/bin/sh',
+          <String>[
+            '-c',
+            '${shellPayload()} ; wait ; printf "SHELL=%s\\n" "\$PATH"',
+          ],
+          environment: <String, String>{'PATH': path},
+        );
+
+        final String sessionDir = File(StateFile.path).parent.path;
+        final List<String> seen = File('$sessionDir/flutter-dev.log')
+            .readAsLinesSync();
+        final String wrapperDir = File(seen.first).parent.path;
+        expect(seen, <String>['$wrapperDir/open', '$wrapperDir:$path']);
+        expect(wrapperDir, startsWith('$sessionDir/'));
+        expect(
+          ran.stdout,
+          contains('SHELL=$path'),
+          reason: 'the shell itself keeps its PATH',
+        );
+        expect(ran.stdout, matches(RegExp(r'FLUTTER=\d+')));
+
+        // Nothing else in there can shadow a tool, and it is runnable.
+        final List<FileSystemEntity> entries = Directory(wrapperDir).listSync();
+        expect(entries.map((FileSystemEntity e) => e.path), <String>[
+          '$wrapperDir/open',
+        ]);
+        expect(entries.single.statSync().modeString(), 'rwx------');
+        expect(
+          File(entries.single.path).readAsStringSync(),
+          StartCommand.openScript(),
+        );
+      });
+
+      test('replaces whatever stood in the script directory', () async {
+        await start(<String>['--device=macos', '--background']);
+        final String wrapper = Directory(tempHome.path)
+            .listSync(recursive: true)
+            .whereType<File>()
+            .firstWhere((File file) => file.path.endsWith('/open'))
+            .path;
+        File('${File(wrapper).parent.path}/git').writeAsStringSync('planted');
+        await StateFile.delete();
+
+        await start(<String>['--device=macos', '--background']);
+
+        expect(File(wrapper).existsSync(), isTrue);
+        expect(File(wrapper).parent.listSync(), hasLength(1));
+      });
+
+      test('a relative --state still gives an absolute PATH entry', () async {
+        final String session = p.relative(tempHome.path);
+        StateFile.pathOverride = '$session/state.json';
+
+        final result = await start(<String>['--device=macos', '--background']);
+
+        expect(result.code, 0, reason: result.output);
+        final String scriptDir = '${Directory(session).absolute.path}/open-g';
+        expect(
+          shellPayload(),
+          contains('PATH=${shellQuoteTokens(<String>[scriptDir])}'),
+        );
+      });
+
+      test('a start without it leaves the shell command and the session '
+          'directory alone', () async {
+        final result = await start(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(shellPayload(), isNot(contains('PATH=')));
+        expect(shellPayload(), contains(' ; nohup flutter run '));
+        expect(
+          File(StateFile.path).parent.listSync().whereType<Directory>(),
+          isEmpty,
+        );
+        expect((await StateFile.read())!['background'], isFalse);
+      });
+
+      for (final (String label, List<String> args, bool isMacOs, String hint)
+          in <(String, List<String>, bool, String)>[
+            ('on Chrome', <String>[], true, '--device=macos'),
+            ('off macOS', <String>['--device=linux'], false, 'macOS'),
+          ]) {
+        test('$label the flag exits 1 and spawns nothing', () async {
+          StartCommand.startIsMacOs = isMacOs;
+
+          final result = await start(<String>[...args, '--background']);
+
+          expect(result.code, 1);
+          expect(result.output, contains(hint));
+          expect(spawned, isEmpty);
+          expect(tempHome.listSync(), isEmpty);
+        });
+
+        test('$label DOWEL_BACKGROUND=1 warns once and starts', () async {
+          StartCommand.startIsMacOs = isMacOs;
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_BACKGROUND': '1',
+          };
+
+          final result = await start(args);
+
+          expect(result.code, 0, reason: result.output);
+          expect(count(result.output, 'DOWEL_BACKGROUND'), 1);
+          expect(shellPayload(), isNot(contains('PATH=')));
+          expect((await StateFile.read())!['background'], isFalse);
+        });
+      }
+
+      test('DOWEL_BACKGROUND=1 applies to a macOS start and '
+          '--no-background beats it', () async {
+        StartCommand.startEnvironment = <String, String>{
+          'DOWEL_BACKGROUND': '1',
+        };
+
+        await start(<String>['--device=macos']);
+        expect(shellPayload(), contains('PATH='));
+
+        spawned.clear();
+        await StateFile.delete();
+        await start(<String>['--device=macos', '--no-background']);
+        expect(shellPayload(), isNot(contains('PATH=')));
+      });
+
+      test('a session path with a colon cannot go on PATH, so the flag is '
+          'refused', () async {
+        StateFile.pathOverride = '${tempHome.path}/a:b/state.json';
+
+        final result = await start(<String>['--device=macos', '--background']);
+
+        expect(result.code, 1);
+        expect(result.output, contains('a:b'));
+        expect(spawned, isEmpty);
+      });
+    });
+
+    group('open script', () {
+      /// Runs the script with [args] against a stand-in for `/usr/bin/open`
+      /// and returns the arguments that one received, one per line.
+      Future<List<String>> openedWith(List<String> args) async {
+        final File recorder = File('${tempHome.path}/real open')
+          ..writeAsStringSync('#!/bin/sh\nprintf "%s\\n" "\$@"\nexit 7\n');
+        final File script = File('${tempHome.path}/open')
+          ..writeAsStringSync(StartCommand.openScript(openPath: recorder.path));
+        await Process.run('chmod', <String>['755', recorder.path, script.path]);
+
+        final ProcessResult result = await Process.run(script.path, args);
+
+        expect(result.exitCode, 7, reason: 'the exit code is passed on');
+        return const LineSplitter().convert(result.stdout as String);
+      }
+
+      test('adds -g to one .app argument only', () async {
+        expect(await openedWith(<String>['X.app']), <String>['-g', 'X.app']);
+        expect(await openedWith(<String>['/b/My App.app']), <String>[
+          '-g',
+          '/b/My App.app',
+        ]);
+        for (final List<String> untouched in <List<String>>[
+          <String>['-a', 'Simulator'],
+          <String>['-a', 'My App.app'],
+          <String>['https://example.com/a?b=c d'],
+          <String>['X.app', 'Y.app'],
+        ]) {
+          expect(await openedWith(untouched), untouched);
+        }
+      });
+
+      test('names the system open by absolute path, never by name', () {
+        final List<String> commands = StartCommand.openScript()
+            .split('\n')
+            .where((String line) => line.contains('exec '))
+            .toList();
+
+        expect(commands, hasLength(2));
+        expect(commands, everyElement(contains('exec /usr/bin/open ')));
+      });
+    });
+
+    test('defaultPageActivate sends Page.bringToFront to the page target and '
+        'waits for the answer', () async {
+      final server = await HttpServer.bind('localhost', 0);
+      addTearDown(() => server.close(force: true));
+      final methods = <String>[];
+      server.listen((HttpRequest request) async {
+        if (WebSocketTransformer.isUpgradeRequest(request)) {
+          final socket = await WebSocketTransformer.upgrade(request);
+          socket.listen((dynamic raw) {
+            final message = jsonDecode(raw as String) as Map<String, dynamic>;
+            methods.add('${request.uri.path} ${message['method']}');
+            socket.add(
+              jsonEncode(<String, dynamic>{
+                'id': message['id'],
+                'error': <String, dynamic>{'message': 'no page'},
+              }),
+            );
+          });
+          return;
+        }
+        request.response.write(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'page',
+              'webSocketDebuggerUrl': 'ws://localhost:${server.port}/page/1',
+            },
+          ]),
+        );
+        await request.response.close();
+      });
+
+      await expectLater(
+        StartCommand.defaultPageActivate(server.port),
+        throwsA(
+          isA<StateError>().having(
+            (StateError error) => error.message,
+            'message',
+            allOf(contains('Page.bringToFront'), contains('no page')),
+          ),
+        ),
+      );
+      expect(methods, <String>['/page/1 Page.bringToFront']);
+    });
+  });
 }
 
 // Test helpers below.

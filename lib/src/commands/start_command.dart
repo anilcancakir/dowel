@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 
 import '../console/dowel_command.dart';
 import '../console/dowel_context.dart';
+import '../console/dowel_input.dart';
 import '../console/command_boot.dart';
 import '../console/pid_parser.dart';
 import '../console/process_alive.dart';
@@ -49,6 +50,9 @@ typedef CdpChromeProber = Future<void> Function(int port, Duration timeout);
 
 /// Sends a Page.navigate CDP command to Chrome on [port] for [url].
 typedef CdpChromeNavigator = Future<void> Function(int port, String url);
+
+/// Sends a Page.bringToFront CDP command to Chrome on [port].
+typedef CdpPageActivator = Future<void> Function(int port);
 
 /// Scrapes the VM Service URI from a log file. Used to inject a fake in tests.
 typedef CdpVmServiceScraper = Future<String> Function(File logFile);
@@ -128,7 +132,8 @@ Future<Process> _defaultProcessStart(
 ///    Page.navigate. DWDS only emits "Debug service listening on ..."
 ///    AFTER a debugger client connects, so the navigate must happen
 ///    BEFORE the VM Service scrape; scraping first would deadlock the
-///    handshake (see commit 871d0a7).
+///    handshake (see commit 871d0a7). With `--headless` one
+///    Page.bringToFront follows.
 /// 10. Scrapes the VM Service URI from the flutter run log (DWDS prints
 ///    the "Debug service listening on ..." line once Chrome connected) and
 ///    completes the record.
@@ -187,6 +192,19 @@ final class StartCommand extends DowelCommand {
   /// Test seam: Chrome Page.navigate (default opens a CDP WebSocket).
   @visibleForTesting
   static CdpChromeNavigator cdpChromeNavigator = defaultChromeNavigate;
+
+  /// Test seam: Chrome Page.bringToFront (default opens a CDP WebSocket).
+  @visibleForTesting
+  static CdpPageActivator cdpPageActivator = defaultPageActivate;
+
+  /// Test seam: the environment `DOWEL_HEADLESS` and `DOWEL_BACKGROUND` are
+  /// read from.
+  @visibleForTesting
+  static Map<String, String> startEnvironment = Platform.environment;
+
+  /// Test seam: whether this host is macOS, which `--background` needs.
+  @visibleForTesting
+  static bool startIsMacOs = Platform.isMacOS;
 
   /// Test seam: VM Service URI scraper. When null, the production
   /// [_scrapeVmServiceUriFromFile] is used.
@@ -277,6 +295,26 @@ final class StartCommand extends DowelCommand {
             'Chrome DevTools Protocol port. When set, pre-launches Chrome '
             'with --remote-debugging-port=N and runs flutter with -d web-server. '
             'Required for the commands that need the CDP port.',
+      )
+      ..addFlag(
+        'headless',
+        // Null when absent, so the value a restart carried and then
+        // DOWEL_HEADLESS can fill in while --no-headless beats both.
+        defaultsTo: null,
+        negatable: true,
+        help:
+            'Run the pre-launched Chrome without a window (--headless=new, '
+            'window size 1440x900). Needs --cdp-port. DOWEL_HEADLESS=1 turns '
+            'it on for every start that can use it.',
+      )
+      ..addFlag(
+        'background',
+        defaultsTo: null,
+        negatable: true,
+        help:
+            'Keep a macOS app from coming to the front when flutter run '
+            'attaches to it. Needs --device=macos on a macOS host. '
+            'DOWEL_BACKGROUND=1 turns it on for every start that can use it.',
       )
       ..addOption(
         'timeout',
@@ -388,6 +426,8 @@ final class StartCommand extends DowelCommand {
     required int? chromePid,
     required String? tmpProfileDir,
     required int? cdpPort,
+    bool headless = false,
+    bool background = false,
     List<String> flutterArgs = const <String>[],
   }) {
     return <String, dynamic>{
@@ -421,6 +461,8 @@ final class StartCommand extends DowelCommand {
       'chromePid': chromePid,
       'tmpProfileDir': tmpProfileDir,
       'cdpPort': cdpPort,
+      'headless': headless,
+      'background': background,
       'booting': true,
     };
   }
@@ -435,6 +477,76 @@ final class StartCommand extends DowelCommand {
       ..remove('booting');
   }
 
+  /// Why a start with these settings cannot be headless, or null when it can.
+  static String? _headlessObstacle({required bool hasCdpPort}) => hasCdpPort
+      ? null
+      : 'it needs the Chrome that dowel launches itself, and without '
+            '--cdp-port Flutter launches its own. Add --cdp-port=<port>, for '
+            'example --cdp-port=9222.';
+
+  /// Why a start with these settings cannot stay in the background, or null
+  /// when it can.
+  static String? _backgroundObstacle({required String device}) {
+    if (!startIsMacOs) return 'it works on a macOS host only.';
+    if (device != 'macos') {
+      return 'it applies to a macOS app and the device is $device. Add '
+          '--device=macos.';
+    }
+    final String directory = _openScriptDir();
+    if (directory.contains(':')) {
+      return 'it puts $directory on PATH, where a colon separates entries. '
+          'Name a session path without one (--state=<path>).';
+    }
+    return null;
+  }
+
+  /// The refusal for an explicit `--headless` or `--background` in [input]
+  /// that a start on [device] cannot honour, or null when there is none.
+  ///
+  /// [RestartCommand] asks before its stop half, so a flag the start half
+  /// would refuse does not cost the running app.
+  static String? modeRefusal(
+    DowelInput input, {
+    required String device,
+    required bool hasCdpPort,
+  }) {
+    final String? headless = input.option('headless') == true
+        ? _headlessObstacle(hasCdpPort: hasCdpPort)
+        : null;
+    if (headless != null) return '--headless cannot apply: $headless';
+
+    final String? background = input.option('background') == true
+        ? _backgroundObstacle(device: device)
+        : null;
+    if (background != null) return '--background cannot apply: $background';
+    return null;
+  }
+
+  /// Whether the mode [name] is on: the flag, then the value a restart
+  /// [carried], then `[variable]=1`.
+  ///
+  /// The last two are wishes rather than requests for this one start, so an
+  /// [obstacle] turns them into one warning. [modeRefusal] has already
+  /// refused a flag that has one.
+  static bool _resolveMode(
+    DowelContext ctx,
+    String name, {
+    required String variable,
+    required bool? carried,
+    required String? obstacle,
+  }) {
+    final bool? flag = ctx.input.option(name) as bool?;
+    if (flag != null) return flag;
+
+    final bool wanted = carried ?? startEnvironment[variable] == '1';
+    if (!wanted || obstacle == null) return wanted;
+    final String source = carried == null
+        ? '$variable=1'
+        : 'The $name mode of the prior session';
+    ctx.output.warning('$source is ignored: $obstacle');
+    return false;
+  }
+
   @override
   Future<int> handle(
     DowelContext ctx, {
@@ -443,6 +555,8 @@ final class StartCommand extends DowelCommand {
     int? vmServicePort,
     String? device,
     bool? profileStatic,
+    bool? headless,
+    bool? background,
     List<String>? flutterArgs,
   }) async {
     // Flag wins, then the value carried from a prior session (RestartCommand
@@ -508,7 +622,33 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 3. From here to the booting record another `start` could not see this
+    // 3. Resolve the two window modes while nothing is touched yet.
+    final bool hasCdpPort = resolvedCdpPort != null;
+    final String? refusedMode = modeRefusal(
+      ctx.input,
+      device: resolvedDevice,
+      hasCdpPort: hasCdpPort,
+    );
+    if (refusedMode != null) {
+      ctx.output.error('$refusedMode Nothing was started.');
+      return 1;
+    }
+    final bool resolvedHeadless = _resolveMode(
+      ctx,
+      'headless',
+      variable: 'DOWEL_HEADLESS',
+      carried: headless,
+      obstacle: _headlessObstacle(hasCdpPort: hasCdpPort),
+    );
+    final bool resolvedBackground = _resolveMode(
+      ctx,
+      'background',
+      variable: 'DOWEL_BACKGROUND',
+      carried: background,
+      obstacle: _backgroundObstacle(device: resolvedDevice),
+    );
+
+    // 4. From here to the booting record another `start` could not see this
     //    one, so the lock stands in for the record. Each branch releases it
     //    once the record is written; the `finally` covers every earlier exit.
     final StartLock? lock = await StartLock.tryAcquire(_logDir());
@@ -533,6 +673,7 @@ final class StartCommand extends DowelCommand {
           ddsOn: ddsOn,
           profileStatic: resolvedProfileStatic,
           cdpPort: resolvedCdpPort,
+          headless: resolvedHeadless,
           scrapeTimeout: resolvedTimeout,
           extraFlutterArgs: resolvedFlutterArgs,
         );
@@ -545,6 +686,7 @@ final class StartCommand extends DowelCommand {
         vmServicePort: resolvedVmServicePort,
         ddsOn: ddsOn,
         profileStatic: resolvedProfileStatic,
+        background: resolvedBackground,
         scrapeTimeout: resolvedTimeout,
         extraFlutterArgs: resolvedFlutterArgs,
       );
@@ -659,6 +801,7 @@ final class StartCommand extends DowelCommand {
     required int vmServicePort,
     required bool ddsOn,
     required bool profileStatic,
+    required bool background,
     required int scrapeTimeout,
     required List<String> extraFlutterArgs,
   }) async {
@@ -684,6 +827,7 @@ final class StartCommand extends DowelCommand {
       flutterArgs: argv,
       fifoPath: fifoPath,
       logFile: logFile,
+      pathPrefix: background ? await _writeOpenScript() : null,
     );
 
     final pids = await _scrapeTwoPids(process);
@@ -709,6 +853,7 @@ final class StartCommand extends DowelCommand {
       chromePid: null,
       tmpProfileDir: null,
       cdpPort: null,
+      background: background,
       flutterArgs: extraFlutterArgs,
     );
     await StateFile.write(booting);
@@ -804,6 +949,7 @@ final class StartCommand extends DowelCommand {
     required bool ddsOn,
     required bool profileStatic,
     required int cdpPort,
+    required bool headless,
     int scrapeTimeout = 90,
     List<String> extraFlutterArgs = const <String>[],
   }) async {
@@ -918,6 +1064,7 @@ final class StartCommand extends DowelCommand {
       '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows',
       '--disable-ipc-flooding-protection',
+      if (headless) ...<String>['--headless=new', '--window-size=1440,900'],
       'about:blank',
     ], mode: ProcessStartMode.detached);
 
@@ -994,6 +1141,7 @@ final class StartCommand extends DowelCommand {
         chromePid: chromeProcess.pid,
         tmpProfileDir: tmpProfileDir,
         cdpPort: cdpPort,
+        headless: headless,
         flutterArgs: extraFlutterArgs,
       );
       await StateFile.write(booting);
@@ -1011,6 +1159,13 @@ final class StartCommand extends DowelCommand {
         flutterPid: childPid,
       );
       await cdpChromeNavigator(cdpPort, 'http://localhost:$webPort/');
+      // Chrome started on about:blank leaves the navigated page without
+      // focus: `document.hasFocus()` stays false until it is activated. On a
+      // headed Chrome this would raise the window, so the Chrome of a session
+      // that replaced this one, which may be headed, is left alone.
+      if (headless && await _stillRecords(childPid)) {
+        await cdpPageActivator(cdpPort);
+      }
 
       // 12. NOW scrape the VM Service URI emitted by DWDS once Chrome
       //     connected, and complete the record, unless a replacement session
@@ -1163,22 +1318,76 @@ final class StartCommand extends DowelCommand {
   }
 
   /// Spawns the FIFO-wrapped flutter run process. Common to both the default
-  /// and the --cdp-port branches.
+  /// and the --cdp-port branches. [pathPrefix] is a directory put first on the
+  /// PATH of `flutter run`, and of nothing else.
   Future<Process> _spawnFlutterWrapper({
     required List<String> flutterArgs,
     required String fifoPath,
     required File logFile,
+    String? pathPrefix,
   }) async {
     // Two background processes:
     // 1. `tail -f /dev/null > fifo` holds the FIFO write end open so flutter
     //    run's stdin does not EOF when the keystroke writer closes.
     // 2. `nohup flutter run ... < fifo` reads from the FIFO on stdin.
     final wrapperArgs = <String>['nohup', 'flutter', ...flutterArgs];
+    // `${PATH:+...}` because an empty PATH entry means the working directory.
+    final String pathAssignment = pathPrefix == null
+        ? ''
+        : 'PATH=${shellQuoteTokens([pathPrefix])}"\${PATH:+:\$PATH}" ';
     return await cdpProcessStarter('sh', <String>[
       '-c',
       'tail -f /dev/null > ${shellQuoteTokens([fifoPath])} & echo HOLDER=\$! ; '
-          '${shellQuoteTokens(wrapperArgs)} < ${shellQuoteTokens([fifoPath])} >> ${shellQuoteTokens([logFile.path])} 2>&1 & echo FLUTTER=\$!',
+          '$pathAssignment${shellQuoteTokens(wrapperArgs)} < ${shellQuoteTokens([fifoPath])} >> ${shellQuoteTokens([logFile.path])} 2>&1 & echo FLUTTER=\$!',
     ], mode: ProcessStartMode.detachedWithStdio);
+  }
+
+  /// The `open` that `--background` puts first on the PATH of `flutter run`.
+  ///
+  /// Flutter foregrounds a macOS app with `open <path>.app` once it has
+  /// attached (`MacOSDevice.onAttached` in flutter_tools); `-g` opens it
+  /// without that. Every other call (`open -a Simulator`, `open <url>`)
+  /// passes through unchanged. [openPath] is absolute, or the script would
+  /// find itself; only a test passes another one.
+  @visibleForTesting
+  static String openScript({String openPath = '/usr/bin/open'}) {
+    final String open = shellQuoteTokens(<String>[openPath]);
+    return '#!/bin/sh\n'
+        '# Written by `dowel start --background`.\n'
+        'case "\$#:\$1" in\n'
+        '  1:*.app) exec $open -g "\$1" ;;\n'
+        'esac\n'
+        'exec $open "\$@"\n';
+  }
+
+  /// The directory the [openScript] is written to. Absolute, because the
+  /// session path may be relative and `flutter run` starts tools in other
+  /// working directories.
+  static String _openScriptDir() =>
+      '${Directory(_logDir()).absolute.path}/open-g';
+
+  /// Writes the [openScript] and returns its directory.
+  ///
+  /// The directory goes first on a PATH, so it is made anew: whatever stood
+  /// there could shadow a tool that `flutter run` calls. The script is
+  /// executable before the rename gives it its name.
+  static Future<String> _writeOpenScript() async {
+    final Directory directory = Directory(_openScriptDir());
+    if (await directory.exists()) await directory.delete(recursive: true);
+    await directory.create(recursive: true);
+
+    final File staged = File('${directory.path}/open.tmp');
+    await staged.writeAsString(openScript());
+    final ProcessResult chmod = await cdpProcessRunner('chmod', <String>[
+      '700',
+      directory.path,
+      staged.path,
+    ]);
+    if (chmod.exitCode != 0) {
+      throw StateError('chmod failed on ${staged.path}: ${chmod.stderr}');
+    }
+    await staged.rename('${directory.path}/open');
+    return directory.path;
   }
 
   /// Creates the FIFO at [path]. Delegates to a test seam when [cdpFifoMaker]
@@ -1425,13 +1634,26 @@ final class StartCommand extends DowelCommand {
         );
       };
 
-  /// Production Chrome Page.navigate: HTTP /json/version + WebSocket connect
-  /// + JSON-RPC send + close. Inline duplicate of tapir's CdpClient at smaller
-  /// scope (V1 cross-package inversion avoidance).
+  /// Production Chrome Page.navigate.
   @visibleForTesting
-  static Future<void> Function(int, String)
-  get defaultChromeNavigate => (port, url) async {
-    // Page.navigate requires a TARGET (page) WebSocket, not the
+  static Future<void> defaultChromeNavigate(int port, String url) =>
+      _callPage(port, 'Page.navigate', <String, dynamic>{'url': url});
+
+  /// Production Chrome Page.bringToFront.
+  @visibleForTesting
+  static Future<void> defaultPageActivate(int port) =>
+      _callPage(port, 'Page.bringToFront', const <String, dynamic>{});
+
+  /// Sends one CDP [method] to the page of the Chrome on [port] and waits for
+  /// the answer: HTTP /json + WebSocket connect + JSON-RPC send + close.
+  /// Inline duplicate of tapir's CdpClient at smaller scope (V1 cross-package
+  /// inversion avoidance).
+  static Future<void> _callPage(
+    int port,
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    // The Page domain requires a TARGET (page) WebSocket, not the
     // BROWSER-level WS that /json/version exposes. /json lists every
     // attached target with its own webSocketDebuggerUrl. Pick the first
     // page-type target (the about:blank tab Chrome opened on launch).
@@ -1469,7 +1691,7 @@ final class StartCommand extends DowelCommand {
             if (decoded is Map && decoded['id'] == 1) {
               if (decoded['error'] != null) {
                 completer.completeError(
-                  StateError('CDP Page.navigate failed: ${decoded['error']}'),
+                  StateError('CDP $method failed: ${decoded['error']}'),
                 );
               } else {
                 completer.complete();
@@ -1483,7 +1705,7 @@ final class StartCommand extends DowelCommand {
         onDone: () {
           if (!completer.isCompleted) {
             completer.completeError(
-              StateError('CDP WebSocket closed before Page.navigate ack.'),
+              StateError('CDP WebSocket closed before $method ack.'),
             );
           }
         },
@@ -1492,15 +1714,15 @@ final class StartCommand extends DowelCommand {
       ws.add(
         jsonEncode(<String, dynamic>{
           'id': 1,
-          'method': 'Page.navigate',
-          'params': <String, dynamic>{'url': url},
+          'method': method,
+          'params': params,
         }),
       );
       await completer.future.timeout(const Duration(seconds: 10));
     } finally {
       await ws.close();
     }
-  };
+  }
 
   /// The notice for a `--vm-service-port` the device did not honour, or null
   /// when [vmServiceUri] already carries [requestedPort].

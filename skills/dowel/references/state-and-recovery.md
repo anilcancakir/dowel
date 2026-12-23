@@ -31,10 +31,11 @@ dowel keeps mutable state outside the source tree: the session directory `~/.dow
 | `webPort`, `vmServicePort` | Recorded for every device; `webPort` is passed to flutter for `chrome` only; `vmServicePort` is the port requested with `--vm-service-port` (default 8181), not necessarily the one in `vmServiceUri`: connect to the `vmServiceUri` port, because a device that forwards no device-side port (desktop and web-server sessions, for example) ignores the request, and `start` warns only when `--vm-service-port` was passed explicitly (no warning does not mean the port is reserved) |
 | `device`, `profile`, `startedAt`, `projectRoot` | Target device, `debug` or `static`, ISO 8601 time, absolute project path |
 | `chromePid`, `tmpProfileDir`, `cdpPort` | Set by `start --cdp-port`, null otherwise |
+| `headless`, `background` | Whether the session runs Chrome without a window or keeps its macOS app from coming to the front; `false` is recorded too. Absent on a session from an older dowel |
 | `flutterArgs` | The `--flutter-arg` values; absent when there were none |
 | `reportReady` | True when `flutter run` got `--report-ready` and so logs `ready` after each key it handled; `reload` and `hot-restart` read the verdict there. Absent on a session from an older dowel |
 
-`restart` stops, then starts again with the prior session's device, `webPort`, `vmServicePort`, `cdpPort`, `flutterArgs` and `profile: static`; an explicit flag wins. It refuses to go on when `stop` refuses, and a failed relaunch leaves no app, so do not restart blind in a worktree. Over MCP `dowel_restart` takes the same options and an omitted one keeps the prior value: to change the device, `dowel_restart { device }`. Read the file through `dowel_status`, which adds an `alive` probe.
+`restart` stops, then starts again with the prior session's device, `webPort`, `vmServicePort`, `cdpPort`, `flutterArgs`, `profile: static`, `headless` and `background`; an explicit flag wins, and the recorded `headless` and `background` win over `DOWEL_HEADLESS` and `DOWEL_BACKGROUND`. A carried mode the new device cannot take is dropped with a warning. It refuses to go on when `stop` refuses, and a failed relaunch leaves no app, so do not restart blind in a worktree. Over MCP `dowel_restart` takes the same options and an omitted one keeps the prior value: to change the device, `dowel_restart { device }`. Read the file through `dowel_status`, which adds an `alive` probe.
 
 ## FIFO model
 

@@ -82,6 +82,17 @@ void main() {
       );
     });
 
+    test('sessionOverridesFrom carries headless and background, false '
+        'included', () {
+      expect(
+        RestartCommand.sessionOverridesFrom(<String, dynamic>{
+          'headless': false,
+          'background': true,
+        }),
+        equals(<String, Object?>{'headless': false, 'background': true}),
+      );
+    });
+
     test('sessionOverridesFrom tolerates a missing or partial state', () {
       expect(RestartCommand.sessionOverridesFrom(null), isEmpty);
       expect(
@@ -377,6 +388,152 @@ void main() {
 
         expect(state!['profile'], 'debug');
       });
+    });
+
+    group('headless and background', () {
+      late List<List<String>> spawned;
+      late int stops;
+
+      setUp(() {
+        spawned = <List<String>>[];
+        stops = 0;
+        StopCommand.stopKillFunction = (int _, ProcessSignal _) {
+          stops++;
+          return true;
+        };
+        StartCommand.startIsMacOs = true;
+        StartCommand.startEnvironment = <String, String>{};
+        StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
+        StartCommand.cdpProcessRunner = _fakeFlutterVersionRunner('3.50.0');
+        StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
+        StartCommand.cdpPortProbe = (_) async => true;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) async {
+              spawned.add(<String>[exec, ...args]);
+              return exec == '/fake/chrome'
+                  ? _SpyProcess(pid: 1111)
+                  : _FakeFlutterProcess(holderPid: 30, flutterPid: 31);
+            };
+        StartCommand.cdpChromeProber = (port, timeout) async {};
+        StartCommand.cdpChromeNavigator = (port, url) async {};
+        StartCommand.cdpPageActivator = (port) async {};
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
+        StartCommand.cdpVmServiceScraper = (_) async =>
+            'ws://127.0.0.1:8181/abc/ws';
+        StartCommand.cdpFifoMaker = (path) async {
+          File(path).writeAsStringSync('');
+        };
+      });
+
+      tearDown(() {
+        StartCommand.startIsMacOs = Platform.isMacOS;
+        StartCommand.startEnvironment = Platform.environment;
+        StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
+      });
+
+      /// Restarts with [args] through the real parser.
+      Future<({int code, String output})> restart(List<String> args) async {
+        final parser = ArgParser();
+        RestartCommand().configure(parser);
+        final output = BufferedOutput();
+        final int code = await RestartCommand().handle(
+          DowelContext.bare(ArgvInput.parse(parser, args), output),
+        );
+        return (code: code, output: output.content);
+      }
+
+      test('a headless session comes back headless', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: true);
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, contains('--headless=new'));
+        expect((await StateFile.read())!['headless'], isTrue);
+      });
+
+      test('a recorded false beats DOWEL_HEADLESS=1', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: false);
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, isNot(contains('--headless=new')));
+      });
+
+      test('--no-headless beats a recorded true', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: true);
+
+        final result = await restart(<String>['--no-headless']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, isNot(contains('--headless=new')));
+        expect((await StateFile.read())!['headless'], isFalse);
+      });
+
+      test('--headless uses the carried CDP port', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: false);
+
+        final result = await restart(<String>['--headless']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, contains('--headless=new'));
+      });
+
+      test('a background session comes back in the background', () async {
+        await _writeFakeState(
+          tempHome,
+          cdpPort: null,
+          device: 'macos',
+          background: true,
+        );
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.single[2], contains('PATH='));
+        expect((await StateFile.read())!['background'], isTrue);
+      });
+
+      test(
+        'a carried mode the new device cannot take warns and is dropped',
+        () async {
+          await _writeFakeState(
+            tempHome,
+            cdpPort: null,
+            device: 'macos',
+            background: true,
+          );
+
+          final result = await restart(<String>['--device=chrome']);
+
+          expect(result.code, 0, reason: result.output);
+          expect(result.output, contains('background'));
+          expect((await StateFile.read())!['background'], isFalse);
+        },
+      );
+
+      // The stop half used to be the first thing a restart did, so a flag the
+      // start half refuses would have left no app at all.
+      for (final String flag in <String>['--headless', '--background']) {
+        test('a refused $flag leaves the running app alone', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+
+          final result = await restart(<String>[flag]);
+
+          expect(result.code, 1);
+          expect(result.output, contains(flag));
+          expect(stops, 0);
+          expect(spawned, isEmpty);
+          expect((await StateFile.read())!['pid'], 12345);
+        });
+      }
     });
 
     group('carried flutter arguments', () {
@@ -780,6 +937,9 @@ Future<void> _writeFakeState(
   Directory tempHome, {
   required int? cdpPort,
   String profile = 'debug',
+  String device = 'chrome',
+  bool? headless,
+  bool? background,
   List<String>? flutterArgs,
 }) async {
   final dowelDir = Directory('${tempHome.path}/.dowel');
@@ -799,10 +959,12 @@ Future<void> _writeFakeState(
       // belongs to somebody else, so a fake root here would exercise the
       // refusal path rather than the carry-over these cases are about.
       'projectRoot': Directory.current.path,
-      'device': 'chrome',
+      'device': device,
       'chromePid': null,
       'tmpProfileDir': null,
       'cdpPort': cdpPort,
+      'headless': ?headless,
+      'background': ?background,
       'flutterArgs': ?flutterArgs,
     }),
   );

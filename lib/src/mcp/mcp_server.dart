@@ -689,7 +689,7 @@ final class McpServer extends MCPServer with ToolsSupport {
             'Usage:\n'
             '- Every parameter is optional; an omitted one keeps the value '
             'of the prior `dowel_start` (device, ports, CDP port, build mode, '
-            'extra flutter arguments).\n'
+            'headless and background modes, extra flutter arguments).\n'
             '- Pass a parameter only to change that one setting.';
 
       case 'reload':
@@ -863,6 +863,24 @@ final class McpServer extends MCPServer with ToolsSupport {
                   '`-d web-server`. Required for `tapir_resize` and '
                   '`tapir_device`. Omit for a plain start.',
             },
+            'headless': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Run the pre-launched Chrome without a window. Needs '
+                  '`cdp-port`; refused without it. The page is 1440 by 757 '
+                  'px. Omitted, it follows `DOWEL_HEADLESS=1` in the '
+                  'server\'s environment, else `false`. Carried across a '
+                  'restart.',
+            },
+            'background': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Keep a macOS app from coming to the front when flutter '
+                  'run attaches to it. Needs `device: "macos"` on a macOS '
+                  'host; refused otherwise. Omitted, it follows '
+                  '`DOWEL_BACKGROUND=1` in the server\'s environment, else '
+                  '`false`. Carried across a restart.',
+            },
             'timeout': <String, dynamic>{
               'type': 'string',
               'description':
@@ -917,6 +935,20 @@ final class McpServer extends MCPServer with ToolsSupport {
               'description':
                   'Profile build on a device. Omit to keep the '
                   'prior session\'s build mode; `false` forces a debug build.',
+            },
+            'headless': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Chrome without a window; needs a CDP port, given or kept. '
+                  'Omit to keep the prior session\'s mode; `false` brings the '
+                  'window back.',
+            },
+            'background': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Keep a macOS app from coming to the front when flutter '
+                  'run attaches to it. Omit to keep the prior session\'s '
+                  'mode; `false` turns it off.',
             },
             'flutter-arg': <String, dynamic>{
               'type': 'array',
