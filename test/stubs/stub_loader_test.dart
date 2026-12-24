@@ -144,11 +144,7 @@ void main() {
       // it named `plug%20%C4%B1`, which does not exist, and the loader fell
       // through to whatever dowel the running script came from.
       final root = Directory.systemTemp.createTempSync('stub_loader_uri_');
-      final previous = Directory.current;
-      addTearDown(() {
-        Directory.current = previous;
-        root.deleteSync(recursive: true);
-      });
+      addTearDown(() => root.deleteSync(recursive: true));
       final project = Directory(p.join(root.path, 'proj'))..createSync();
       File(p.join(project.path, '.dart_tool', 'package_config.json'))
         ..createSync(recursive: true)
@@ -159,9 +155,16 @@ void main() {
       File(p.join(root.path, 'plug ı', 'assets', 'stubs', 'probe.stub'))
         ..createSync(recursive: true)
         ..writeAsStringSync('from the encoded root');
-      Directory.current = project;
 
-      expect(StubLoader.load('probe'), 'from the encoded root');
+      // An override and not `Directory.current = project`: that one is shared
+      // by the whole process, so a test file running beside this one would
+      // look for its stubs in here.
+      final content = IOOverrides.runZoned(
+        () => StubLoader.load('probe'),
+        getCurrentDirectory: () => project,
+      );
+
+      expect(content, 'from the encoded root');
     });
 
     test('dispatcher stub forwards collectMcpTools to runDowel', () {
