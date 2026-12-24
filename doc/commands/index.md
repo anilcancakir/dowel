@@ -60,7 +60,7 @@ All of them are also surfaced as MCP tools. Together with `list`, `doctor` and `
 | Exit | Meaning |
 |:---|:---|
 | 0 | Flutter printed its `Reloaded` or `Restarted` line and no failure after it. The line is printed. |
-| 1 | The app does not run the new code: Flutter rejected the change, no browser is connected, `flutter run` is gone, or another `start` replaced the session. What Flutter logged after the key is printed. A profile build is refused before the key is sent, because Flutter ignores both keys there: use `restart`. A session of another project is refused too. |
+| 1 | The app does not run the new code: Flutter rejected the change, no browser is connected, `flutter run` is gone, or another `start` replaced the session. What Flutter logged after the key is printed. A profile or release build, or a session with `--flutter-arg=--no-hot`, is refused before the key is sent, because Flutter ignores both keys there: use `restart`. On web `--no-hot` still allows `reload`. A session of another project is refused too. |
 | 2 | No session, or the session has no FIFO. |
 | 75 | No answer in time, or Flutter was still busy with an earlier key. The outcome is unknown: read `logs`, then run the command again. |
 

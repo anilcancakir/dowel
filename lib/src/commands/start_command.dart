@@ -622,6 +622,14 @@ final class StartCommand extends DowelCommand {
     return null;
   }
 
+  /// Why a CDP port cannot be used on [device], or null when it can.
+  @internal
+  static String? cdpDeviceRefusal(String device) =>
+      device == 'chrome' || device == 'web-server'
+      ? null
+      : '--cdp-port requires --device=chrome or --device=web-server. '
+            'Got --device=$device.';
+
   /// Whether the mode [name] is on: the flag, then the value a restart
   /// [carried], then `[variable]=1`.
   ///
@@ -677,6 +685,7 @@ final class StartCommand extends DowelCommand {
   ///
   /// Whoever calls this releases the slot of the turn. [slotsRefusal] has
   /// already refused a value that is no number.
+  @internal
   static Future<StartTurn?> takeTurn(
     DowelContext ctx, {
     required String untouched,
@@ -735,7 +744,7 @@ final class StartCommand extends DowelCommand {
     bool? background,
     bool? sound,
     List<String>? flutterArgs,
-    StartTurn? turn,
+    @internal StartTurn? turn,
   }) async {
     // Flag wins, then the value carried from a prior session (RestartCommand
     // passes those), then the default. A restart that fell back to the
@@ -1585,11 +1594,9 @@ final class StartCommand extends DowelCommand {
     List<String> extraFlutterArgs = const <String>[],
   }) async {
     // 1. Validate device value: only chrome (default) and web-server accepted.
-    if (device != 'chrome' && device != 'web-server') {
-      ctx.output.error(
-        '--cdp-port requires --device=chrome or --device=web-server. '
-        'Got --device=$device.',
-      );
+    final String? wrongDevice = cdpDeviceRefusal(device);
+    if (wrongDevice != null) {
+      ctx.output.error(wrongDevice);
       return 1;
     }
 

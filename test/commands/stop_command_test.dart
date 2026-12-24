@@ -533,6 +533,33 @@ void main() {
       expect(profile.existsSync(), isTrue);
       expect(output.content, contains('Port 9333 is still bound'));
     });
+
+    test('keeps the profile dir of a reused Chrome pid while the CDP port '
+        'is held', () async {
+      useApp(_FakeAppGroup(ageSeconds: 5));
+      StopCommand.stopPortProbe = (int port) async => false;
+      final Directory profile = Directory('${tempHome.path}/chrome-9333')
+        ..createSync();
+      await StateFile.write(<String, dynamic>{
+        'chromePid': _FakeAppGroup.toolPid,
+        'cdpPort': 9333,
+        'tmpProfileDir': profile.path,
+        'projectRoot': Directory.current.path,
+        'startedAt': DateTime.now()
+            .subtract(const Duration(hours: 1))
+            .toUtc()
+            .toIso8601String(),
+      });
+
+      final BufferedOutput output = BufferedOutput();
+      final int code = await StopCommand().handle(
+        DowelContext.bare(MapInput(const {}), output),
+      );
+
+      expect(code, 0, reason: output.content);
+      expect(output.content, contains('was left alone'));
+      expect(profile.existsSync(), isTrue);
+    });
   });
 
   group('StopCommand on an Android device', () {

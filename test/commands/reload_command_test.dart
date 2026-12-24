@@ -215,18 +215,69 @@ void main() {
         'device': 'macos',
         'flutterArgs': <String>['--profile'],
       },
+      <String, dynamic>{
+        'device': 'macos',
+        'flutterArgs': <String>['--release'],
+      },
+      <String, dynamic>{
+        'device': 'macos',
+        'flutterArgs': <String>['--no-hot'],
+      },
     ]) {
-      test('refuses the profile build $build', () async {
+      test('refuses a session where Flutter ignores the key: $build', () async {
         final (File pipe, _) = await _recordSession(tempHome, state: build);
 
         final (int code, String output) = await _reload();
 
         expect(code, 1);
-        expect(output, contains('profile build'));
+        expect(output, contains('ignores `r`'));
         expect(output, contains('dowel restart'));
         expect(pipe.readAsStringSync(), isEmpty);
       });
     }
+
+    test('sends r to a browser session with --no-hot, where it restarts, and '
+        'refuses R', () async {
+      final session = await _recordSession(
+        tempHome,
+        state: <String, dynamic>{
+          'device': 'chrome',
+          'flutterArgs': <String>['--no-hot'],
+        },
+      );
+      final KeystrokeResult hotRestart = await FlutterKeystroke.send(
+        FlutterKey.hotRestart,
+        (await StateFile.read())!,
+      );
+      expect(hotRestart.outcome, KeystrokeOutcome.failed);
+      expect(hotRestart.message, contains('ignores `R`'));
+
+      final Future<void> flutter = _answer(session, <List<String>>[
+        <String>['Restarted application in 98ms.', 'ready'],
+      ]);
+      final (int code, String output) = await _reload();
+      await flutter;
+
+      expect(code, 0, reason: output);
+    });
+
+    test('does not read the app\'s own output as a failed reload', () async {
+      final session = await _recordSession(tempHome);
+      final Future<void> flutter = _answer(session, <List<String>>[
+        <String>[
+          'flutter: No client connected yet',
+          'flutter: Application finished. Bye',
+          'flutter: Try again after fixing the form',
+          'Reloaded 1 of 900 libraries in 98ms.',
+          'ready',
+        ],
+      ]);
+
+      final (int code, String output) = await _reload();
+      await flutter;
+
+      expect(code, 0, reason: output);
+    });
 
     test('reloads a browser session labelled profile: static', () async {
       final session = await _recordSession(

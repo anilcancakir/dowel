@@ -187,9 +187,13 @@ final class StateFile {
   ///
   /// Falls back to the legacy pointer when no session file exists, so an app
   /// started by an older dowel, or a hand-written `~/.dowel/state.json`
-  /// from the documented recovery recipe, still resolves.
+  /// from the documented recovery recipe, still resolves. A session named by
+  /// [explicitPath] never falls back: the ownership check lets a named session
+  /// through, so the pointer would hand over another project's app.
   static Future<Map<String, dynamic>?> read() async {
-    return await _readFile(path) ?? await _readFile(legacyPointerPath);
+    final Map<String, dynamic>? session = await _readFile(path);
+    if (session != null || explicitPath() != null) return session;
+    return _readFile(legacyPointerPath);
   }
 
   static Future<Map<String, dynamic>?> _readFile(String at) async {

@@ -415,10 +415,11 @@ final class StopCommand extends DowelCommand {
     // 2. Best-effort delete of the tmp profile dir. Missing directories and
     //    permission errors are non-fatal. The dir is named after the CDP
     //    port, so a port that is still bound can mean another session's Chrome
-    //    runs on it.
-    if (tmpProfileDir != null &&
-        tmpProfileDir.isNotEmpty &&
-        result.boundPorts.isEmpty) {
+    //    runs on it. The reaper does not look at the port of a reused pid.
+    final bool portHeld =
+        result.boundPorts.isNotEmpty ||
+        (result.pidReused && cdpPort != null && !await stopPortProbe(cdpPort));
+    if (tmpProfileDir != null && tmpProfileDir.isNotEmpty && !portHeld) {
       try {
         final dir = Directory(tmpProfileDir);
         if (dir.existsSync()) {
