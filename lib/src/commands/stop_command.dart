@@ -60,10 +60,11 @@ final class StopCommand extends DowelCommand {
   static Future<bool> Function(int port) stopPortProbe =
       StartCommand.defaultPortProbe;
 
-  /// How long the write of `q` may take. Defaults to 1 s; a live flutter tool
-  /// holds its FIFO open, so this bounds only a FIFO nobody reads.
+  /// How long the write of `q` may take. Defaults to 5 s, because a loaded
+  /// machine can take over a second to start the writing shell. A live flutter
+  /// tool holds its FIFO open, so only a FIFO nobody reads uses all of it.
   @visibleForTesting
-  static Duration stopQuitWriteTimeout = const Duration(seconds: 1);
+  static Duration stopQuitWriteTimeout = const Duration(seconds: 5);
 
   /// Default liveness probe. A zombie is gone: under a pid 1 that reaps
   /// nothing (a container entrypoint) it stays listed for good.

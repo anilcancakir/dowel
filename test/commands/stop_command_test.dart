@@ -492,7 +492,7 @@ void main() {
       });
 
       tearDown(() {
-        StopCommand.stopQuitWriteTimeout = const Duration(seconds: 1);
+        StopCommand.stopQuitWriteTimeout = const Duration(seconds: 5);
       });
 
       /// Plays a `flutter run` that exits a moment after `q`; answers how many

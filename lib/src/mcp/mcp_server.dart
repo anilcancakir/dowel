@@ -643,7 +643,7 @@ final class McpServer extends MCPServer with ToolsSupport {
             'other children included), waits up to 5s, SIGKILLs the group '
             'if a member is left and waits up to 5s again, then waits up to '
             '5s for a web session\'s port; Chrome gets the same on a CDP '
-            'session. Returns only once it is gone (about 16s at worst, 30s '
+            'session. Returns only once it is gone (about 20s at worst, 30s '
             'with Chrome), then deletes the state file. '
             'Safe to call when no app is running (returns success, no-op).\n'
             '\n'
