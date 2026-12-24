@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dowel/dowel.dart';
+import 'package:dowel/src/commands/reload_command.dart';
 import 'package:dowel/src/console/shell_quote.dart';
 import 'package:dowel/src/state/start_lock.dart';
 import 'package:path/path.dart' as p;
@@ -2908,6 +2909,579 @@ void main() {
           throwsA(isA<StateError>()),
         );
         expect(await slotIsFree(), isTrue, reason: 'after a throw');
+      });
+    });
+
+    group('reuse', () {
+      late Directory project;
+      late Duration defaultWait;
+
+      const List<String> restarted = <String>[
+        'Performing hot restart...',
+        'Restarted application in 12ms.',
+        'ready',
+      ];
+
+      String pathOf(String name) => p.join(project.path, name);
+
+      /// Writes [name] with an age no comparison with a start can reach.
+      File writeOld(String name, [String content = '']) => File(pathOf(name))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(content)
+        ..setLastModifiedSync(
+          DateTime.now().subtract(const Duration(hours: 1)),
+        );
+
+      /// An edit made well after the app came up.
+      void touch(String name) => File(pathOf(name))
+        ..createSync(recursive: true)
+        ..setLastModifiedSync(DateTime.now().add(const Duration(seconds: 2)));
+
+      File sessionFile(String name) =>
+          File('${File(StateFile.path).parent.path}/$name');
+
+      Map<String, dynamic> record() =>
+          jsonDecode(File(StateFile.path).readAsStringSync())
+              as Map<String, dynamic>;
+
+      void rewriteRecord(void Function(Map<String, dynamic> state) change) {
+        final Map<String, dynamic> state = record();
+        change(state);
+        File(StateFile.path).writeAsStringSync(jsonEncode(state));
+      }
+
+      String sentKeys() => sessionFile('flutter-dev.fifo').readAsStringSync();
+
+      /// Runs `start` with [args] in the fixture project.
+      Future<({int code, String output})> startIn(List<String> args) =>
+          IOOverrides.runZoned(
+            () => start(args),
+            getCurrentDirectory: () => project,
+          );
+
+      Future<void> startApp(List<String> args) async {
+        final result = await startIn(args);
+        expect(result.code, 0, reason: result.output);
+        spawned.clear();
+      }
+
+      /// Runs `start --reuse` while a fake `flutter run` answers its `R`.
+      Future<({int code, String output})> reuse(
+        List<String> args, {
+        List<String> answer = restarted,
+        void Function()? onKey,
+      }) async {
+        bool done = false;
+        final Future<void> flutter = () async {
+          while (!done && !sentKeys().contains('R')) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          if (done) return;
+          onKey?.call();
+          sessionFile(
+            'flutter-dev.log',
+          ).writeAsStringSync('${answer.join('\n')}\n', mode: FileMode.append);
+        }();
+        final result = await startIn(<String>['--reuse', ...args])
+            .whenComplete(() => done = true);
+        await flutter;
+        return result;
+      }
+
+      /// [result] refused, for each of [reasons], and the app was not touched.
+      void expectRefused(
+        ({int code, String output}) result,
+        List<String> reasons,
+      ) {
+        expect(result.code, 1, reason: result.output);
+        expect(
+          result.output,
+          allOf(<Matcher>[
+            contains('dowel restart'),
+            for (final String reason in reasons) contains(reason),
+          ]),
+        );
+        expect(sentKeys(), isEmpty);
+        expect(spawned, isEmpty);
+        expect(record()['pid'], 4242);
+      }
+
+      setUp(() {
+        project = Directory('${tempHome.path}/project')..createSync();
+        writeOld('pubspec.yaml', 'name: app\n');
+        writeOld('pubspec.lock');
+        writeOld('config/dev.json', '{}');
+        writeOld('macos/Runner/AppDelegate.swift');
+        writeOld('macos/Runner.xcodeproj/project.pbxproj');
+        writeOld('macos/Podfile.lock');
+        writeOld('ios/Runner/AppDelegate.swift');
+        writeOld('android/app/build.gradle.kts');
+        writeOld('web/index.html');
+        StateFile.debugProjectRootOverride = project.path;
+        StartCommand.startIsAlive = (_) => true;
+        FlutterKeystroke.isAlive = (_) => true;
+        FlutterKeystroke.pollInterval = const Duration(milliseconds: 5);
+        defaultWait = StartCommand.queueWait;
+      });
+
+      tearDown(() {
+        StartCommand.startIsAlive = processAlive;
+        StartCommand.queueWait = defaultWait;
+        FlutterKeystroke.isAlive = processAlive;
+        FlutterKeystroke.pollInterval = const Duration(milliseconds: 100);
+        FlutterKeystroke.timeout = const Duration(seconds: 40);
+      });
+
+      test('without a session it starts normally', () async {
+        final result = await startIn(<String>['--reuse', '--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(result.output, isNot(contains('reused')));
+        expect(spawned, hasLength(1));
+      });
+
+      test('a dead session is cleared and started normally', () async {
+        await startApp(<String>['--device=macos']);
+        StartCommand.startIsAlive = (_) => false;
+        StopCommand.stopKillFunction = (_, _) => false;
+        addTearDown(() => StopCommand.stopKillFunction = Process.killPid);
+
+        final result = await startIn(<String>['--reuse', '--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(result.output, isNot(contains('reused')));
+        expect(spawned, hasLength(1));
+      });
+
+      test('hot restarts an unchanged session, prints the lines of a start '
+          'and points the shared pointer back at it', () async {
+        await startApp(<String>['--device=macos']);
+        final Map<String, dynamic> before = record();
+        final File pointer = File(StateFile.legacyPointerPath)
+          ..writeAsStringSync('{"projectRoot":"/another/project"}');
+
+        final result = await reuse(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(sentKeys(), 'R\n');
+        expect(spawned, isEmpty);
+        expect(
+          result.output,
+          allOf(
+            contains('flutter run pid=4242'),
+            contains('vmServiceUri=ws://127.0.0.1:8181/abc/ws'),
+            contains('state=${StateFile.path}'),
+            contains('log=${sessionFile('flutter-dev.log').path}'),
+            contains('reused'),
+          ),
+        );
+        expect(record(), before);
+        expect(jsonDecode(pointer.readAsStringSync()), before);
+      });
+
+      test('a Chrome session names its Chrome again, and its static label is '
+          'no profile build', () async {
+        const List<String> args = <String>[
+          '--cdp-port=9222',
+          '--profile-static',
+        ];
+        await startApp(args);
+
+        final result = await reuse(args);
+
+        expect(result.code, 0, reason: result.output);
+        expect(result.output, contains('chrome pid=7777 (cdpPort=9222)'));
+        expect(result.output, contains('reused'));
+      });
+
+      for (final (List<String> first, List<String> second, List<String> names)
+          in <(List<String>, List<String>, List<String>)>[
+            (
+              <String>[],
+              <String>['--device=macos'],
+              <String>['device', 'chrome', 'macos'],
+            ),
+            (
+              <String>[],
+              <String>['--port=3200'],
+              <String>['--port', '3100', '3200'],
+            ),
+            (
+              <String>[],
+              <String>['--vm-service-port=8200'],
+              <String>['vm-service-port', '8181', '8200'],
+            ),
+            (
+              <String>['--cdp-port=9222'],
+              <String>[],
+              <String>['cdp-port', '9222', 'none'],
+            ),
+            (
+              <String>[],
+              <String>['--profile-static'],
+              <String>['profile-static', 'debug', 'static'],
+            ),
+            (
+              <String>[],
+              <String>['--dds'],
+              <String>['dds', 'false', 'true', 'dowel stop'],
+            ),
+            (<String>['--dds'], <String>[], <String>['dds', 'false', 'true']),
+            (
+              <String>['--cdp-port=9222', '--dds'],
+              <String>['--cdp-port=9222'],
+              <String>['dds', 'false', 'true'],
+            ),
+            (
+              <String>['--cdp-port=9222'],
+              <String>['--cdp-port=9222', '--headless'],
+              <String>['headless', 'false', 'true'],
+            ),
+            (
+              <String>['--device=macos', '--background'],
+              <String>['--device=macos'],
+              <String>['background', 'false', 'true'],
+            ),
+            (
+              <String>['--flutter-arg=--flavor=dev'],
+              <String>[],
+              <String>['flutter-arg', '--flavor=dev', '[]'],
+            ),
+            // The last define wins, so the order is part of the request.
+            (
+              <String>[
+                '--flutter-arg=--dart-define=A=1',
+                '--flutter-arg=--dart-define=A=2',
+              ],
+              <String>[
+                '--flutter-arg=--dart-define=A=2',
+                '--flutter-arg=--dart-define=A=1',
+              ],
+              <String>['flutter-arg'],
+            ),
+          ]) {
+        test('refuses $second over an app started with $first', () async {
+          await startApp(first);
+
+          expectRefused(await reuse(second), names);
+        });
+      }
+
+      test('compares what the environment turns on', () async {
+        await startApp(<String>['--device=macos']);
+        StartCommand.startEnvironment = <String, String>{
+          'DOWEL_BACKGROUND': '1',
+        };
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          'background',
+        ]);
+      });
+
+      for (final String key in <String>[
+        'dds',
+        'headless',
+        'background',
+        'readyAt',
+        'startedAt',
+      ]) {
+        test('refuses a session that never recorded $key', () async {
+          await startApp(<String>['--device=macos']);
+          rewriteRecord((Map<String, dynamic> state) => state.remove(key));
+
+          expectRefused(await reuse(<String>['--device=macos']), <String>[key]);
+        });
+      }
+
+      test('refuses the session of another project', () async {
+        await startApp(<String>['--device=macos']);
+        rewriteRecord(
+          (Map<String, dynamic> state) =>
+              state['projectRoot'] = '/another/project',
+        );
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          '/another/project',
+          project.path,
+        ]);
+      });
+
+      for (final List<String> profile in <List<String>>[
+        <String>['--device=macos', '--profile-static'],
+        <String>['--device=macos', '--flutter-arg=--profile'],
+      ]) {
+        test('refuses the profile build of $profile', () async {
+          await startApp(profile);
+
+          expectRefused(await reuse(profile), <String>['profile build']);
+        });
+      }
+
+      for (final String changed in <String>[
+        'pubspec.yaml',
+        'pubspec.lock',
+        'pubspec_overrides.yaml',
+        'macos/Runner/AppDelegate.swift',
+        'macos/Runner.xcodeproj/project.pbxproj',
+        'macos/Podfile.lock',
+      ]) {
+        test('refuses once $changed changed', () async {
+          await startApp(<String>['--device=macos']);
+          touch(changed);
+
+          expectRefused(await reuse(<String>['--device=macos']), <String>[
+            changed,
+          ]);
+        });
+      }
+
+      test('refuses when pubspec.lock is gone', () async {
+        await startApp(<String>['--device=macos']);
+        File(pathOf('pubspec.lock')).deleteSync();
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          'pubspec.lock',
+        ]);
+      });
+
+      test('refuses when a native source was deleted', () async {
+        await startApp(<String>['--device=macos']);
+        // Past the millisecond the times are compared in.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        File(pathOf('macos/Runner/AppDelegate.swift')).deleteSync();
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          'macos/Runner',
+        ]);
+      });
+
+      test('checks a pub workspace at its root, where the lock is', () async {
+        writeOld('pubspec.yaml', 'name: app\nresolution: workspace\n');
+        File(pathOf('pubspec.lock')).deleteSync();
+        writeOld('../pubspec.yaml', 'name: root\n');
+        writeOld('../pubspec.lock');
+        await startApp(<String>['--device=macos']);
+
+        final result = await reuse(<String>['--device=macos']);
+        expect(result.code, 0, reason: result.output);
+
+        sessionFile('flutter-dev.fifo').writeAsStringSync('');
+        touch('../pubspec.lock');
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          'pubspec.lock',
+        ]);
+      });
+
+      for (final (String device, String source) in <(String, String)>[
+        ('chrome', 'web/index.html'),
+        (
+          '50BAD9FA-1111-2222-3333-444455556666',
+          'ios/Runner/AppDelegate.swift',
+        ),
+        (
+          '50BAD9FA-1111-2222-3333-444455556666',
+          'android/app/build.gradle.kts',
+        ),
+        ('R58N123ABC', 'android/app/build.gradle.kts'),
+        // Flutter also takes the start of a device id or name.
+        ('mac', 'macos/Runner/AppDelegate.swift'),
+      ]) {
+        test('checks $source for the device $device', () async {
+          await startApp(<String>['--device=$device']);
+          touch(source);
+
+          expectRefused(await reuse(<String>['--device=$device']), <String>[
+            source,
+          ]);
+        });
+      }
+
+      test('ignores other platforms, build output and generated '
+          'files', () async {
+        const List<String> generated = <String>[
+          'macos/Flutter/GeneratedPluginRegistrant.swift',
+          'macos/Flutter/ephemeral/Flutter-Generated.xcconfig',
+          'macos/Pods/Manifest.lock',
+          'macos/build/out.o',
+          'macos/.gradle/cache.bin',
+          'macos/Runner.xcodeproj/xcuserdata/me.plist',
+        ];
+        generated.forEach(writeOld);
+        await startApp(<String>['--device=macos']);
+        generated.forEach(touch);
+        touch('ios/Runner/AppDelegate.swift');
+        touch('lib/main.dart');
+
+        final result = await reuse(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+      });
+
+      for (final List<String> define in <List<String>>[
+        <String>['--flutter-arg=--dart-define-from-file=config/dev.json'],
+        <String>[
+          '--flutter-arg=--dart-define-from-file',
+          '--flutter-arg=config/dev.json',
+        ],
+        <String>[
+          '--flutter-arg=--dart-define-from-file=web/index.html,config/dev.json',
+        ],
+      ]) {
+        test('refuses once the file of $define changed or is gone', () async {
+          await startApp(define);
+          final unchanged = await reuse(define);
+          expect(unchanged.code, 0, reason: unchanged.output);
+          sessionFile('flutter-dev.fifo').writeAsStringSync('');
+
+          touch('config/dev.json');
+          expectRefused(await reuse(define), <String>['config/dev.json']);
+
+          File(pathOf('config/dev.json')).deleteSync();
+          expectRefused(await reuse(define), <String>['config/dev.json']);
+        });
+      }
+
+      test('what flutter run writes during the build does not refuse the '
+          'reuse that follows', () async {
+        // `pub get` touches an unchanged pubspec.lock when pubspec.yaml is
+        // newer; CocoaPods and the project migrations write the others.
+        StartCommand.cdpVmServiceScraper = (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          for (final String name in <String>[
+            'pubspec.lock',
+            'macos/Podfile.lock',
+            'macos/Runner.xcodeproj/project.pbxproj',
+            'macos/Pods/Manifest.lock',
+          ]) {
+            File(pathOf(name))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('written by the build');
+          }
+          return 'ws://127.0.0.1:8181/abc/ws';
+        };
+        File(pathOf('pubspec.yaml')).setLastModifiedSync(DateTime.now());
+        await startApp(<String>['--device=macos']);
+
+        final result = await reuse(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+      });
+
+      for (final String edited in <String>[
+        'pubspec.yaml',
+        'macos/Runner/AppDelegate.swift',
+        'config/dev.json',
+      ]) {
+        test('refuses when $edited was edited during the build', () async {
+          const List<String> args = <String>[
+            '--device=macos',
+            '--flutter-arg=--dart-define-from-file=config/dev.json',
+          ];
+          StartCommand.cdpVmServiceScraper = (_) async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            File(pathOf(edited)).writeAsStringSync('edited');
+            return 'ws://127.0.0.1:8181/abc/ws';
+          };
+          await startApp(args);
+
+          expectRefused(await reuse(args), <String>[edited]);
+        });
+      }
+
+      test('a failed hot restart exits 1 with the lines of Flutter', () async {
+        await startApp(<String>['--device=macos']);
+
+        final result = await reuse(
+          <String>['--device=macos'],
+          answer: <String>[
+            'lib/main.dart:3:1: Error: Expected ;',
+            'Restarted application in 12ms.',
+            'Try again after fixing the above error(s).',
+            'ready',
+          ],
+        );
+
+        expect(result.code, 1);
+        expect(result.output, contains('lib/main.dart:3:1: Error'));
+        expect(result.output, contains('dowel restart'));
+        expect(result.output, isNot(contains('vmServiceUri=')));
+        expect(spawned, isEmpty);
+      });
+
+      test('a hot restart without a verdict exits 75 and says so', () async {
+        await startApp(<String>['--device=macos']);
+        FlutterKeystroke.timeout = const Duration(milliseconds: 300);
+
+        final result = await reuse(
+          <String>['--device=macos'],
+          answer: <String>['Performing hot restart...'],
+        );
+
+        expect(result.code, DowelCommand.exitTryAgain);
+        expect(result.output, contains('no verdict yet'));
+        expect(result.output, isNot(contains('vmServiceUri=')));
+      });
+
+      test('a session without its FIFO exits 1', () async {
+        await startApp(<String>['--device=macos']);
+        sessionFile('flutter-dev.fifo').deleteSync();
+
+        final result = await startIn(<String>['--reuse', '--device=macos']);
+
+        expect(result.code, 1);
+        expect(result.output, contains('dowel restart'));
+      });
+
+      test('a booting session answers 75', () async {
+        await startApp(<String>['--device=macos']);
+        rewriteRecord(
+          (Map<String, dynamic> state) => state
+            ..['booting'] = true
+            ..['vmServiceUri'] = null
+            ..remove('readyAt'),
+        );
+
+        final result = await reuse(<String>['--device=macos']);
+
+        expect(result.code, DowelCommand.exitTryAgain);
+        expect(sentKeys(), isEmpty);
+      });
+
+      test('takes no start slot', () async {
+        await startApp(<String>['--device=macos']);
+        StartCommand.startEnvironment = <String, String>{
+          'DOWEL_START_SLOTS': '1',
+        };
+        StartCommand.queueWait = Duration.zero;
+        final StartLock? held = await StartLock.tryAcquireSlot(1);
+        addTearDown(held!.release);
+
+        final result = await reuse(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+      });
+
+      test('does not write back a session that was stopped '
+          'meanwhile', () async {
+        await startApp(<String>['--device=macos']);
+
+        final result = await reuse(<String>[
+          '--device=macos',
+        ], onKey: () => File(StateFile.path).deleteSync());
+
+        expect(result.code, 1);
+        expect(result.output, contains('dowel status'));
+        expect(File(StateFile.path).existsSync(), isFalse);
+      });
+
+      test('a plain start still refuses and names --reuse', () async {
+        await startApp(<String>['--device=macos']);
+
+        final result = await startIn(<String>['--device=macos']);
+
+        expect(result.code, 1);
+        expect(result.output, contains('--reuse'));
+        expect(sentKeys(), isEmpty);
       });
     });
 

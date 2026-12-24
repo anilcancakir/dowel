@@ -46,6 +46,9 @@ import 'package:meta/meta.dart';
 ///   the one to connect to (a device that forwards no device-side port, such
 ///   as a desktop or web-server session, ignores the request)
 /// - `startedAt` (ISO 8601 UTC string, required)
+/// - `readyAt` (ISO 8601 UTC string, optional): when the VM Service URI
+///   landed; absent while `booting`, after a start that was cut short, and on
+///   a session an older dowel started
 /// - `profile` (string, required, `debug` | `static`)
 /// - `projectRoot` (string, required)
 /// - `device` (string, required, `chrome` | `macos` | `linux` | `windows` |
@@ -55,6 +58,8 @@ import 'package:meta/meta.dart';
 /// - `cdpPort` (int | null, --cdp-port value passed to start; null when CDP not enabled)
 /// - `headless`, `background` (bool, optional): the window modes of `start`,
 ///   recorded `false` too; absent on a session an older dowel started
+/// - `dds` (bool, optional): whether `--dds` was on; absent on a session an
+///   older dowel started
 final class StateFile {
   StateFile._();
 

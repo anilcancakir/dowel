@@ -57,6 +57,21 @@ void main() {
       );
     });
 
+    test('neither offers --reuse nor carries what start records for it', () {
+      final parser = ArgParser();
+      RestartCommand().configure(parser);
+
+      expect(parser.options.keys, isNot(contains('reuse')));
+      expect(
+        RestartCommand.sessionOverridesFrom(<String, dynamic>{
+          'device': 'macos',
+          'dds': true,
+          'readyAt': '2026-12-24T10:00:00.000Z',
+        }),
+        <String, Object?>{'device': 'macos'},
+      );
+    });
+
     test('sessionOverridesFrom carries the prior ports and device', () {
       final Map<String, Object?> forwarded =
           RestartCommand.sessionOverridesFrom(<String, dynamic>{

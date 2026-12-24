@@ -598,13 +598,10 @@ final class McpServer extends MCPServer with ToolsSupport {
         return 'Boot a Flutter app in detached mode and record its VM '
             'Service URI for downstream tools.\n'
             '\n'
-            'Spawns `flutter run -d <device>` as a background process and '
-            'writes the resulting VM Service URI + pid + web port to a '
-            'session file under `~/.dowel/sessions/`, keyed by project. '
-            'Other tools (dowel_status, dowel_logs, tapir_*, crumbs_*, '
-            'dowel_tinker) read it to find the running app. Sessions are '
-            'PER PROJECT, so two projects can be driven at once and neither '
-            'overwrites the other.\n'
+            'Spawns `flutter run -d <device>` in the background and records '
+            'it in a session file under `~/.dowel/sessions/`, where the '
+            'other tools find the running app. Sessions are PER PROJECT, so '
+            'two projects can be driven at once.\n'
             '\n'
             'Usage:\n'
             '- Call this BEFORE invoking any plugin tool (tapir_snap, '
@@ -612,16 +609,14 @@ final class McpServer extends MCPServer with ToolsSupport {
             '- Default device is `chrome` (web, port 3100); pass `device: '
             '"macos"` for desktop, or `device: "<serial>"` for a connected '
             'mobile.\n'
-            '- Returns once the VM Service URI is captured; the Flutter '
-            'process keeps running in the background.\n'
-            '- IF THIS CALL TIMES OUT, the app is probably still starting '
-            'rather than broken: a cold iOS or Android build routinely takes '
-            'longer than an MCP client allows a single tool call. The '
-            'session is recorded before the wait, so call dowel_status to '
-            'see it. A `booting: true` there means the app is up and the URI '
-            'has not landed yet; the next connected tool call recovers it '
-            'from the log. Do NOT re-run start, and do NOT hand-write the '
-            'state file.\n'
+            '- Returns once the VM Service URI is captured.\n'
+            '- IF THIS CALL TIMES OUT, the app is probably still starting: a '
+            'cold iOS or Android build takes longer than an MCP client '
+            'allows a single tool call. The session is recorded before the '
+            'wait, so call dowel_status to see it. A `booting: true` there '
+            'means the URI has not landed yet; the next connected tool call '
+            'recovers it from the log. Do NOT re-run start, and do NOT '
+            'hand-write the state file.\n'
             '- To stop call `dowel_stop`. To full-cycle restart call '
             '`dowel_restart`. For source-change reload call '
             '`dowel_reload` (state preserved) or `dowel_hot_restart` '
@@ -630,6 +625,9 @@ final class McpServer extends MCPServer with ToolsSupport {
             'it is up (use dowel_hot_restart, dowel_restart or dowel_stop), '
             'exit 75 while it is still building (follow dowel_status). A '
             'session whose app is gone is cleared first.\n'
+            '- `reuse: true` hot restarts that live app instead when it still '
+            'is what this call would build, and exits 1 with the reasons when '
+            'not: then call dowel_restart.\n'
             '- Exit 75 with "queued": as many starts are running as '
             '`DOWEL_START_SLOTS` allows and nothing was started. Make the '
             'same call again.';
@@ -890,6 +888,16 @@ final class McpServer extends MCPServer with ToolsSupport {
                   'host; refused otherwise. Omitted, it follows '
                   '`DOWEL_BACKGROUND=1` in the server\'s environment, else '
                   '`false`. Carried across a restart.',
+            },
+            'reuse': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Hot restart this project\'s running app instead of '
+                  'refusing. Refused, with the app left alone, when a setting '
+                  'of this call differs from the running app, for a profile '
+                  'build, and when pubspec files, native sources or define '
+                  'files changed since it was built. Without a running app it '
+                  'is a plain start. Default `false`.',
             },
             'timeout': <String, dynamic>{
               'type': 'string',

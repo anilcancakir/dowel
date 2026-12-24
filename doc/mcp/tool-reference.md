@@ -82,6 +82,11 @@ use `dowel_hot_restart`, `dowel_restart` or `dowel_stop`. It exits `75` while th
 follow `dowel_status`. A session whose app is gone is cleared first, and another project's app never
 blocks the call.
 
+With `reuse: true` a live app that still is what the call would build gets a hot restart, and the
+success lines end with `reused`. When a setting, a pubspec file, a native source or a define file
+differs, or the app is a profile build, the call exits `1`, says why and leaves the app alone: run
+`dowel_restart`. See [Reusing a running app](../commands/start.md#reuse).
+
 With `DOWEL_START_SLOTS=N` in the server's environment, at most N starts run at once. When no slot is
 free, the call exits `75` at once, says that the start is queued and starts nothing: make the same call
 again. The CLI waits instead, see [Queueing starts](../commands/start.md#start-slots).
@@ -96,6 +101,7 @@ again. The CLI waits instead, see [Queueing starts](../commands/start.md#start-s
 | `cdp-port` | string | (none) | Chrome DevTools Protocol port (numeric string). Pre-launches Chrome with `--remote-debugging-port=N` and runs Flutter on `-d web-server`; needed by the plugin tools that resize or emulate a device. Omit for a plain start. |
 | `headless` | boolean | `false` | Run the pre-launched Chrome without a window. Needs `cdp-port`; refused without it. The page is 1440 by 757 px. Omitted, it is `true` when the server's environment has `DOWEL_HEADLESS=1`. Carried across a restart. |
 | `background` | boolean | `false` | Keep a macOS app from coming to the front when Flutter attaches to it. Needs `device: "macos"` on a macOS host; refused otherwise. Omitted, it is `true` when the server's environment has `DOWEL_BACKGROUND=1`. Carried across a restart. |
+| `reuse` | boolean | `false` | Hot restart this project's running app instead of refusing, when it still is what this call would build. Without a running app it is a plain start. |
 | `timeout` | string | `90` | Seconds to wait for the VM Service URI (numeric string). Raise it for a cold native build. |
 | `flutter-arg` | array of strings | (none) | Extra arguments forwarded verbatim to `flutter run`, one per item (for example `["--dart-define=KEY=VALUE", "--flavor=dev"]`). Forwarded last, so a repeated flag overrides the default this tool chose. Carried across a restart. |
 

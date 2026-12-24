@@ -73,6 +73,8 @@ dart run dowel stop
 
 Two switches keep an agent's run away from your screen: `start --cdp-port=<n> --headless` runs Chrome without a window, and `start --device=macos --background` keeps the app from coming to the front when Flutter attaches to it. `DOWEL_HEADLESS=1` and `DOWEL_BACKGROUND=1` turn them on for every start that can use them. See [start](https://anilcancakir.com/dowel/docs/commands/start.md).
 
+`start --reuse` skips the build when the app already runs with the same settings: it hot restarts it, and refuses with the reason when a setting, a pubspec file, a native source or a define file has changed since the build. See [Reusing a running app](https://anilcancakir.com/dowel/docs/commands/start.md#reuse).
+
 When several agents share a machine, `DOWEL_START_SLOTS=1` makes their starts take turns: a CLI start waits for up to five minutes, an MCP call answers "queued" with exit `75`. See [Queueing starts](https://anilcancakir.com/dowel/docs/commands/start.md#start-slots).
 
 A command that dials the running app (`tinker` among them) exits `75` while the app is still building, so a script can retry; any other non-zero code is a real failure.
@@ -165,7 +167,7 @@ Rules for an agent working with this package. Each one is a mistake the maintain
 | Commit `.dowel/plugins.json` and `.dowel/installed/`; ignore only `.dowel/cli-bundle*`, `.dowel/build.stamp*` and `.dowel/.dowel.lock/` | The registry regenerates `lib/app/_plugins.g.dart`; without it on a fresh clone `plugin:install` refuses to run |
 | Leave `*.g.dart` barrels alone; regenerate with `commands:refresh` and `plugins:refresh` | They are generated, a hand edit is overwritten |
 | Start the app with `dowel start`, not `flutter run` | Reload, restart, logs and tinker find the app through the recorded session |
-| Do not run `dowel start` twice for one project: use `hot-restart` or `restart` | A second start launches nothing: it exits `1` over a running app and `75` while the first is still building |
+| Do not run a plain `dowel start` twice for one project: use `start --reuse`, `hot-restart` or `restart` | A second start launches nothing: it exits `1` over a running app and `75` while the first is still building |
 | In a git worktree, run `dowel start` there (or pass `--state=<path>`) before any command that uses the session (`reload`, `stop`, `tinker`, a plugin's `<package>:*`) | The ownership check passes when the worktree sits inside the project root the main app recorded (an app at the repo root, the worktree under it) and for state with no recorded `projectRoot`; the command then acts on the main app and reports success. A sibling checkout, or an app in a subdirectory the worktree is not inside, is refused. MCP plugin tools and `dowel_tinker` run no such check. An MCP server resolves the session from its own working directory and falls back to the shared `~/.dowel/state.json` pointer when that project has none, so it can reach the main app; run these from a shell inside the worktree. `--state=<path>` skips the check, and a missing or unreadable file falls back to that pointer, so confirm the file exists and holds the intended `projectRoot` |
 | Reconnect the MCP client after `mcp:install` or a change to `.dowel/mcp.json` | Clients do not reload a server entry on their own |
 | Use `./bin/dowel mcp:serve` (or `dart run :dispatcher mcp:serve`) for plugin tools | `dart run dowel:mcp` loads only the substrate tools |

@@ -1392,6 +1392,32 @@ void main() {
     }
   });
 
+  test('dowel_start alone takes reuse, within the description cap', () async {
+    final registry = DowelRegistry()
+      ..registerAll(<DowelCommand>[
+        StartCommand(),
+        RestartCommand(),
+      ], providerName: 'dowel');
+    final harness = await _TestHarness.build(
+      registry: registry,
+      filter: McpFilterConfig.empty(),
+    );
+    addTearDown(harness.dispose);
+
+    final tools = {
+      for (final tool in (await harness.connection.listTools()).tools)
+        tool.name: tool,
+    };
+    Map<Object?, Object?> propertiesOf(String tool) =>
+        (tools[tool]!.inputSchema as Map)['properties'] as Map;
+
+    expect((propertiesOf('dowel_start')['reuse'] as Map?)?['type'], 'boolean');
+    expect(propertiesOf('dowel_restart').keys, isNot(contains('reuse')));
+    final String description = tools['dowel_start']!.description!;
+    expect(description, contains('reuse'));
+    expect(description.length, lessThanOrEqualTo(2048));
+  });
+
   group('McpServer handshake order', () {
     test('sends no tools/list_changed before or after initialize', () async {
       final controller = StreamChannelController<String>(sync: true);
