@@ -8,6 +8,7 @@ Scaffold a POSIX shell wrapper (`bin/dowel`) and AOT-compiled dowel binary for a
 - [Output](#output)
 - [Re-running](#re-running)
 - [Staleness Detection](#staleness-detection)
+- [Where the SDK version comes from](#sdk-version-source)
 - [Performance](#performance)
 - [Caveats](#caveats)
 - [Related Documentation](#related-documentation)
@@ -45,7 +46,7 @@ make:fast-cli {--force : Overwrite bin/dowel even when it already exists}
 
 2. **Scaffolds the wrapper script.** Writes a POSIX `sh` script at `bin/dowel` that resolves symlinks via a portable `follow_links()` subshell and derives the project root at runtime.
 
-3. **Computes a staleness key.** Captures the SHA256 hash of `pubspec.lock` and the Dart SDK version string, storing both in `.dowel/build.stamp` for later comparison.
+3. **Computes a staleness key.** Captures the SHA256 hash of `pubspec.lock` and the Dart SDK version (see [Where the SDK version comes from](#sdk-version-source)), storing both in `.dowel/build.stamp` for later comparison.
 
 4. **Compiles the binary.** Runs `dart build cli -t bin/dispatcher.dart -o .dowel/cli-bundle`, producing an AOT-native binary at `.dowel/cli-bundle/bundle/bin/dispatcher`.
 
@@ -92,6 +93,22 @@ The wrapper's `needs_build()` function triggers a rebuild when any of these cond
 6. **`lib/app/commands/_index.g.dart` modified since last build.** The mtime of the commands index is newer than the stamp file's mtime. It catches a hand-edited index. `commands:refresh` and `make:command` also delete `.dowel/build.stamp` after writing the index, so the next `./bin/dowel` call rebuilds under condition 2 even in the same second; the compiled bundle stays until the rebuild replaces it.
 
 Any match triggers a recompile inside the lock-acquire section. The re-check inside the lock prevents redundant builds when multiple invocations race.
+
+<a name="sdk-version-source"></a>
+### Where the SDK version comes from
+
+The wrapper finds `dart` on `PATH`, follows its symlinks and reads the SDK's `version` file, so a call does not start the Dart VM just to build the key:
+
+| `dart` resolves to | File read, relative to the directory of `dart` |
+|:---|:---|
+| Flutter's `bin/dart` script | `cache/dart-sdk/version` |
+| The `bin/dart` of a standalone Dart SDK | `../version` |
+
+When the file is not there, for example before Flutter has filled its cache, the wrapper asks `dart --version` instead.
+
+Because the file is read as it stands, a Flutter checkout moved to another revision is noticed once `flutter` or `dart` has run and refilled the cache.
+
+A wrapper written by an earlier dowel runs `dart --version` on every call. Regenerate it with `dart run dowel make:fast-cli --force`; the key is the same, only its source differs.
 
 ### The build lock
 

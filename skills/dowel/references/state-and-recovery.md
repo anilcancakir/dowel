@@ -58,10 +58,12 @@ dowel keeps mutable state outside the source tree: the session directory `~/.dow
 |:---|:---|
 | Binary missing | `.dowel/cli-bundle/bundle/bin/dispatcher` absent or not executable |
 | Stamp missing or empty | `.dowel/build.stamp` |
-| Stamp mismatch | The key `<sha256(pubspec.lock)>:<4th word of dart --version>` changed |
+| Stamp mismatch | The key `<sha256(pubspec.lock)>:<Dart SDK version>` changed |
 | `pubspec.yaml` newer than the stamp | Edited after the last build |
 | `lib/app/_plugins.g.dart` newer than the stamp | Regenerated after the last build |
 | `lib/app/commands/_index.g.dart` newer than the stamp | The index was edited or regenerated after the last build |
+
+The version comes from the `version` file of the SDK behind `dart` (Flutter's under `bin/cache/dart-sdk/`), and from `dart --version` only when that file is missing. A project installed with an earlier dowel runs `dart --version` on every call until `dart run dowel make:fast-cli --force` rewrites its wrapper.
 
 A build takes `.dowel/.dowel.lock` (an atomic `mkdir`), runs `dart build cli -t bin/dispatcher.dart` into `.dowel/cli-bundle.build.<pid>`, swaps it in by rename, writes the stamp and `exec`s the binary. The lock is released before the `exec`, so a long-lived `mcp:serve` never holds it. A dead owner's lock is reclaimed through a PID probe; a live owner is waited on for `DOWEL_LOCK_TIMEOUT` seconds (default 600), then the call fails naming its pid. The wait prints `dowel: waiting for another dowel invocation to finish...` on stderr. If it never clears, regenerate a wrapper that predates the release lock with `dart run dowel make:fast-cli --force`, or `rm -rf .dowel/.dowel.lock`.
 
