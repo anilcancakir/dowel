@@ -332,25 +332,12 @@ abstract final class FlutterKeystroke {
 
   /// Writes [key] to the FIFO; null once it is in, otherwise why it is not.
   static Future<KeystrokeResult?> _write(FlutterKey key, String pipe) async {
-    // Push the keystroke via shell. Dart's File.open() calls lseek which
-    // FIFOs reject ("Illegal seek"); `printf %s > fifo` opens-writes-closes
-    // without seeking, which is what flutter run's stdin reader needs.
-    final Process writer = await Process.start('sh', <String>[
-      '-c',
-      'printf %s ${shellQuoteTokens(<String>['${key.key}\n'])} '
-          '> ${shellQuoteTokens(<String>[pipe])}',
-    ]);
-    unawaited(writer.stdout.drain<void>());
-    final Future<String> stderrText = writer.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-
-    // Opening a FIFO nobody reads blocks for ever, so the write is bounded too.
-    final int? exitCode = await writer.exitCode
-        .then<int?>((int code) => code)
-        .timeout(timeout, onTimeout: () => null);
-    if (exitCode == null) {
-      writer.kill(ProcessSignal.sigkill);
+    final ({int? exitCode, String stderr}) write = await writeKey(
+      key.key,
+      pipe,
+      timeout: timeout,
+    );
+    if (write.exitCode == null) {
       return KeystrokeResult(
         KeystrokeOutcome.unknown,
         'Nothing read `${key.key}` from $pipe within ${timeout.inSeconds}s, '
@@ -358,13 +345,41 @@ abstract final class FlutterKeystroke {
         '`dowel restart` if it stays that way.',
       );
     }
-    if (exitCode != 0) {
+    if (write.exitCode != 0) {
       return KeystrokeResult(
         KeystrokeOutcome.failed,
-        'Failed to write to pipe (exit $exitCode): ${await stderrText}',
+        'Failed to write to pipe (exit ${write.exitCode}): ${write.stderr}',
       );
     }
     return null;
+  }
+
+  /// Writes [key] and a newline to the FIFO [pipe]. The exit code is that of
+  /// the shell that writes, or null when nothing read the key within
+  /// [timeout]: opening a FIFO nobody reads blocks for ever.
+  static Future<({int? exitCode, String stderr})> writeKey(
+    String key,
+    String pipe, {
+    required Duration timeout,
+  }) async {
+    // Push the keystroke via shell. Dart's File.open() calls lseek which
+    // FIFOs reject ("Illegal seek"); `printf %s > fifo` opens-writes-closes
+    // without seeking, which is what flutter run's stdin reader needs.
+    final Process writer = await Process.start('sh', <String>[
+      '-c',
+      'printf %s ${shellQuoteTokens(<String>['$key\n'])} '
+          '> ${shellQuoteTokens(<String>[pipe])}',
+    ]);
+    unawaited(writer.stdout.drain<void>());
+    final Future<String> stderrText = writer.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+
+    final int? exitCode = await writer.exitCode
+        .then<int?>((int code) => code)
+        .timeout(timeout, onTimeout: () => null);
+    if (exitCode == null) writer.kill(ProcessSignal.sigkill);
+    return (exitCode: exitCode, stderr: await stderrText);
   }
 
   /// The verdict of the first `ready` that has one before it, or null.

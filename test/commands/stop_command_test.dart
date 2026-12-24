@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dowel/dowel.dart';
@@ -37,6 +39,34 @@ void main() {
       expect(command.boot, CommandBoot.none);
       expect(command.description, isNotEmpty);
     });
+
+    test('counts a zombie as gone, so a container that reaps nothing does '
+        'not make stop wait for it', () async {
+      // The shell turns into `sleep`, which never reaps the finished child.
+      final Process parent = await Process.start('sh', <String>[
+        '-c',
+        r'sleep 0.5 & echo $!; exec sleep 20',
+      ]);
+      addTearDown(() => parent.kill(ProcessSignal.sigkill));
+      final int zombie = int.parse(
+        (await parent.stdout.transform(utf8.decoder).first).trim(),
+      );
+      String stat = '';
+      for (int i = 0; i < 100 && !stat.startsWith('Z'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final ProcessResult ps = await Process.run('ps', <String>[
+          '-o',
+          'stat=',
+          '-p',
+          '$zombie',
+        ]);
+        stat = (ps.stdout as String).trim();
+      }
+      expect(stat, startsWith('Z'));
+
+      expect(StopCommand.defaultIsAlive(zombie), isFalse);
+      expect(StopCommand.defaultIsAlive(parent.pid), isTrue);
+    }, testOn: '!windows');
 
     test('returns 0 with friendly message when no state file', () async {
       final command = StopCommand();
@@ -310,6 +340,7 @@ void main() {
       String device = 'macos',
       int webPort = 3187,
       DateTime? startedAt,
+      Map<String, dynamic> extra = const <String, dynamic>{},
     }) async {
       await StateFile.write(<String, dynamic>{
         if (startedAt != null) 'startedAt': startedAt.toUtc().toIso8601String(),
@@ -318,6 +349,7 @@ void main() {
         'webPort': webPort,
         'device': device,
         'projectRoot': Directory.current.path,
+        ...extra,
       });
       final BufferedOutput output = BufferedOutput();
       final int code = await StopCommand().handle(
@@ -442,6 +474,158 @@ void main() {
         expect(File(StateFile.path).existsSync(), isTrue);
       },
     );
+
+    // Flutter deletes the compiled app it synced to the device only when it
+    // quits on `q`; on a signal it stops the app and leaves the files.
+    group('after asking it to quit', () {
+      late File keys;
+      late String pipe;
+
+      setUp(() {
+        // `stop` deletes the pipe, so it gets a link and the test keeps the
+        // file the keys land in.
+        keys = File('${tempHome.path}/keys')..writeAsStringSync('');
+        pipe = '${tempHome.path}/flutter-dev.fifo';
+        Link(pipe).createSync(keys.path);
+        // A loaded machine can take over a second to start the writing shell.
+        StopCommand.stopQuitWriteTimeout = const Duration(seconds: 15);
+      });
+
+      tearDown(() {
+        StopCommand.stopQuitWriteTimeout = const Duration(seconds: 1);
+      });
+
+      /// Plays a `flutter run` that exits a moment after `q`; answers how many
+      /// signals had been sent by then, or null when no `q` came.
+      Future<int?> quitOnKey(Future<Object?> stopped) async {
+        bool done = false;
+        unawaited(stopped.whenComplete(() => done = true));
+        while (!done) {
+          if (keys.readAsStringSync() == 'q\n') {
+            // Long enough for a `stop` that does not wait to signal it.
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            final int signals = app.signals.length;
+            app.members.remove(_FakeAppGroup.toolPid);
+            return signals;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        return null;
+      }
+
+      test('sends q and lets the tool exit before any signal, then reaps what '
+          'is left of the group', () async {
+        useApp(_FakeAppGroup());
+        StopCommand.stopGracePeriod = const Duration(seconds: 5);
+
+        final Future<(int, BufferedOutput)> stopping = stop(
+          extra: <String, dynamic>{'stdinPipe': pipe},
+        );
+        final int? signalsBeforeExit = await quitOnKey(stopping);
+        final (int code, BufferedOutput output) = await stopping;
+
+        expect(signalsBeforeExit, 0, reason: output.content);
+        expect(code, 0, reason: output.content);
+        expect(app.signals.first, (-_FakeAppGroup.pgid, ProcessSignal.sigterm));
+        expect(app.members, isEmpty);
+      });
+
+      test('reaps a tool that ignores q', () async {
+        useApp(_FakeAppGroup());
+
+        final (int code, BufferedOutput output) = await stop(
+          extra: <String, dynamic>{'stdinPipe': pipe},
+        );
+
+        expect(code, 0, reason: output.content);
+        expect(keys.readAsStringSync(), 'q\n');
+        expect(app.signals.first, (-_FakeAppGroup.pgid, ProcessSignal.sigterm));
+        expect(app.members, isEmpty);
+        expect(output.content, contains('did not quit on `q`'));
+      });
+
+      test('does not hang on a FIFO nobody reads', () async {
+        useApp(_FakeAppGroup());
+        final String unread = '${tempHome.path}/unread.fifo';
+        expect((await Process.run('mkfifo', <String>[unread])).exitCode, 0);
+        StopCommand.stopQuitWriteTimeout = const Duration(milliseconds: 400);
+        final Stopwatch clock = Stopwatch()..start();
+
+        final (int code, BufferedOutput output) = await stop(
+          extra: <String, dynamic>{'stdinPipe': unread},
+        );
+
+        expect(code, 0, reason: output.content);
+        expect(clock.elapsed, lessThan(const Duration(seconds: 5)));
+        expect(app.members, isEmpty);
+        expect(File(unread).existsSync(), isFalse);
+      }, testOn: '!windows');
+
+      test('sends q to a session that is marked booting but whose log '
+          'announced the URI', () async {
+        useApp(_FakeAppGroup());
+        File('${tempHome.path}/flutter-dev.log').writeAsStringSync(
+          'A Dart VM Service on macOS is available at: '
+          'http://127.0.0.1:8181/abc=/\n',
+        );
+
+        await stop(
+          extra: <String, dynamic>{'stdinPipe': pipe, 'booting': true},
+        );
+
+        expect(keys.readAsStringSync(), 'q\n');
+      });
+
+      test('sends no q while the app is still building', () async {
+        // Flutter reads no keys yet, so the wait would only cost time.
+        useApp(_FakeAppGroup());
+        File('${tempHome.path}/flutter-dev.log')
+            .writeAsStringSync('Building macOS application...\n');
+
+        await stop(
+          extra: <String, dynamic>{'stdinPipe': pipe, 'booting': true},
+        );
+
+        expect(keys.readAsStringSync(), isEmpty);
+        expect(app.members, isEmpty);
+      });
+
+      for (final String device in StartCommand.browserDevices) {
+        test('sends no q to a $device session, which has no such '
+            'files', () async {
+          useApp(_FakeAppGroup());
+
+          await stop(
+            device: device,
+            extra: <String, dynamic>{'stdinPipe': pipe},
+          );
+
+          expect(keys.readAsStringSync(), isEmpty);
+          expect(app.members, isEmpty);
+        });
+      }
+
+      test('sends no q when the tool is gone', () async {
+        useApp(_FakeAppGroup(members: <int>{_FakeAppGroup.holderPid}));
+
+        await stop(extra: <String, dynamic>{'stdinPipe': pipe});
+
+        expect(keys.readAsStringSync(), isEmpty);
+        expect(app.members, isEmpty);
+      });
+
+      test('sends no q when the pid belongs to a newer process', () async {
+        useApp(_FakeAppGroup(ageSeconds: 5));
+
+        await stop(
+          startedAt: DateTime.now().subtract(const Duration(hours: 1)),
+          extra: <String, dynamic>{'stdinPipe': pipe},
+        );
+
+        expect(keys.readAsStringSync(), isEmpty);
+        expect(app.signals, isEmpty);
+      });
+    });
 
     test('waits for the web port of a browser session to come free', () async {
       useApp(_FakeAppGroup());

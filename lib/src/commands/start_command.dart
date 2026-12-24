@@ -958,13 +958,8 @@ final class StartCommand extends DowelCommand {
       return cleared == 0 ? null : cleared;
     }
 
-    // A start cut short by its caller leaves `booting` set after the app is
-    // up. The log tells, and without it a caller that retries on 75 would
-    // retry for good.
-    final bool building =
-        state['booting'] == true &&
-        vmServiceUriFromLog(File('${_logDir()}/flutter-dev.log')) == null;
-    if (building) {
+    // Without the log a caller that retries on 75 would retry for good.
+    if (isBuilding(state, File('${_logDir()}/flutter-dev.log'))) {
       ctx.output.warning(
         'flutter run (pid $pid) is still building; nothing was started. Run '
         '`dowel status` to follow it, or `dowel stop` to give up on it.',
@@ -1340,6 +1335,11 @@ final class StartCommand extends DowelCommand {
         !await _isSessionAlive(starterPid, state);
   }
 
+  /// Whether the app of [state] is still building, going by its [log] too: a
+  /// start cut short by its caller leaves `booting` set after the app is up.
+  static bool isBuilding(Map<String, dynamic> state, File log) =>
+      state['booting'] == true && vmServiceUriFromLog(log) == null;
+
   /// Whether this project's session still records [pid]. A `stop` or a
   /// `restart` from elsewhere can take it while a start waits, and what is on
   /// disk then belongs to another app.
@@ -1613,8 +1613,7 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 3. Resolve Chrome binary inline (no cross-package import on
-    //    tapir; chrome_reaper has no binary-resolution helper).
+    // 3. Resolve the Chrome binary.
     final chromeBinary = cdpChromeBinaryResolver(
       Platform.environment['DOWEL_CHROME_BIN'],
     );
