@@ -8,6 +8,8 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24
+
 ### Added
 
 - **`start --headless` runs the Chrome of `--cdp-port` without a window.** It needs `--cdp-port` and adds `--headless=new --window-size=1440,900` to Chrome (the page is then 1440 by 757 px). `DOWEL_HEADLESS=1` turns it on for every start that can use it, and `--no-headless` wins over the variable. (`lib/src/commands/start_command.dart`, `lib/src/mcp/mcp_server.dart`)
@@ -581,7 +583,8 @@ Both write through `.tmp` + atomic rename; never hand-edit.
 
 ---
 
-[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.1.0...HEAD
+[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.2.0...HEAD
+[1.2.0]: https://github.com/anilcancakir/dowel/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/anilcancakir/dowel/compare/1.0.5...1.1.0
 [1.0.5]: https://github.com/anilcancakir/dowel/compare/1.0.4...1.0.5
 [1.0.4]: https://github.com/anilcancakir/dowel/compare/1.0.3...1.0.4
