@@ -186,16 +186,20 @@ final class RestartCommand extends DowelCommand {
     }
   }
 
-  static String? _modeRefusal(DowelContext ctx, Map<String, Object?> carried) =>
-      StartCommand.modeRefusal(
-        ctx.input,
-        device:
-            (ctx.input.option('device') as String?) ??
-            carried['device'] as String? ??
-            'chrome',
-        hasCdpPort:
-            ctx.input.option('cdp-port') != null || carried['cdpPort'] != null,
-      );
+  static String? _modeRefusal(DowelContext ctx, Map<String, Object?> carried) {
+    final String device =
+        (ctx.input.option('device') as String?) ??
+        carried['device'] as String? ??
+        'chrome';
+    final bool hasCdpPort =
+        ctx.input.option('cdp-port') != null || carried['cdpPort'] != null;
+    return (hasCdpPort ? StartCommand.cdpDeviceRefusal(device) : null) ??
+        StartCommand.modeRefusal(
+          ctx.input,
+          device: device,
+          hasCdpPort: hasCdpPort,
+        );
+  }
 
   Future<int> _stopAndStart(
     DowelContext ctx,

@@ -507,6 +507,20 @@ void main() {
         expect(spawned.last, contains('--headless=new'));
       });
 
+      test(
+        'a device the carried CDP port cannot serve stops nothing',
+        () async {
+          await _writeFakeState(tempHome, cdpPort: 9333);
+
+          final result = await restart(<String>['--device=macos']);
+
+          expect(result.code, 1);
+          expect(result.output, contains('--cdp-port requires'));
+          expect(result.output, contains('Nothing was stopped'));
+          expect((await StateFile.read())!['pid'], 12345);
+        },
+      );
+
       test('a background session comes back in the background', () async {
         await _writeFakeState(
           tempHome,
