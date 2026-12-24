@@ -50,12 +50,6 @@ typedef CdpChromeBinaryResolver = String? Function(String? envOverride);
 /// Chrome answers /json/version; throws otherwise.
 typedef CdpChromeProber = Future<void> Function(int port, Duration timeout);
 
-/// Sends a Page.navigate CDP command to Chrome on [port] for [url].
-typedef CdpChromeNavigator = Future<void> Function(int port, String url);
-
-/// Sends a Page.bringToFront CDP command to Chrome on [port].
-typedef CdpPageActivator = Future<void> Function(int port);
-
 /// Scrapes the VM Service URI from a log file. Used to inject a fake in tests.
 typedef CdpVmServiceScraper = Future<String> Function(File logFile);
 
@@ -136,27 +130,29 @@ Future<Process> _defaultProcessStart(
 /// 2. Resolves a Chrome binary path (macOS bundle or Linux PATH).
 /// 3. Probes the web port ([defaultPortProbe]) to confirm it is free.
 ///    If the port is busy the command exits 1 immediately and spawns nothing.
-/// 4. Pre-launches Chrome detached with `--remote-debugging-port=N`,
-///    `--remote-allow-origins=*`, and a dedicated `--user-data-dir`.
-/// 5. Probes the debug port to confirm Chrome is reachable.
-/// 6. Runs `flutter run -d web-server --web-port=<port>`, plus
+///    The CDP port gets the same check, once more right before Chrome.
+/// 4. Runs `flutter run -d web-server --web-port=<port>`, plus
 ///    `--web-experimental-hot-reload` on an SDK older than 3.48.0 (see
 ///    [passesWebHotReloadFlag]); the chrome target is remapped silently
 ///    because it would auto-launch its own conflicting Chrome.
-/// 7. Writes the booting record, with `chromePid`, `cdpPort` and
-///    `tmpProfileDir` so [StopCommand] can reap Chrome on teardown.
-/// 8. Waits for the web-server log line "is being served at" so the URL
+/// 5. Writes the booting record, with the pid of this process as
+///    `starterPid`: nothing but this process opens Chrome, so without it the
+///    session never gets ready.
+/// 6. Waits for the web-server log line "is being served at" so the URL
 ///    is bound before any client attempts to connect. A `flutter run` that
 ///    exits first fails the start at once with the first lines of its log.
-/// 9. Navigates the pre-launched Chrome to the served URL via CDP
-///    Page.navigate. DWDS only emits "Debug service listening on ..."
-///    AFTER a debugger client connects, so the navigate must happen
-///    BEFORE the VM Service scrape; scraping first would deadlock the
-///    handshake (see commit 871d0a7). With `--headless` one
-///    Page.bringToFront follows.
-/// 10. Scrapes the VM Service URI from the flutter run log (DWDS prints
-///    the "Debug service listening on ..." line once Chrome connected) and
-///    completes the record.
+/// 7. Launches Chrome detached on the served URL with
+///    `--remote-debugging-port=N`, `--remote-allow-origins=*` and a dedicated
+///    `--user-data-dir`, records its `chromePid` for [StopCommand] and probes
+///    the debug port. DWDS only emits "Debug service listening on ..." AFTER
+///    a browser connects, so this comes BEFORE the VM Service scrape;
+///    scraping first would deadlock the handshake.
+/// 8. Scrapes the VM Service URI from the flutter run log and completes the
+///    record.
+///
+/// From the first spawn on, a SIGINT or SIGTERM takes the failure path: both
+/// process groups are reaped, the record is deleted, and the process exits
+/// with 130 or 143, whoever called [handle].
 ///
 /// D6 Chrome reaper (POSIX, chrome target only) defers to V1.x; V1 ships
 /// the basic spawn + URI scrape + state.json write.
@@ -208,14 +204,6 @@ final class StartCommand extends DowelCommand {
   /// cross-package dependency).
   @visibleForTesting
   static CdpChromeProber cdpChromeProber = defaultChromeProbe;
-
-  /// Test seam: Chrome Page.navigate (default opens a CDP WebSocket).
-  @visibleForTesting
-  static CdpChromeNavigator cdpChromeNavigator = defaultChromeNavigate;
-
-  /// Test seam: Chrome Page.bringToFront (default opens a CDP WebSocket).
-  @visibleForTesting
-  static CdpPageActivator cdpPageActivator = defaultPageActivate;
 
   /// Test seam: the environment `DOWEL_HEADLESS`, `DOWEL_BACKGROUND` and
   /// `DOWEL_START_SLOTS` are read from.
@@ -269,8 +257,29 @@ final class StartCommand extends DowelCommand {
   @visibleForTesting
   static Duration cdpReapGrace = const Duration(seconds: 5);
 
-  /// Test seam: liveness check for a `flutter run` pid, the one an existing
-  /// session records and the one this start spawned (default [processAlive]).
+  /// Test seam: the signals the CDP branch listens to (default
+  /// [ProcessSignal.watch]).
+  @visibleForTesting
+  static Stream<ProcessSignal> Function(ProcessSignal signal) cdpSignalWatcher =
+      defaultSignalWatcher;
+
+  /// Production [cdpSignalWatcher].
+  @visibleForTesting
+  static Stream<ProcessSignal> defaultSignalWatcher(ProcessSignal signal) =>
+      signal.watch();
+
+  /// Test seam: ends the process after a signal (default [exit]).
+  @visibleForTesting
+  static void Function(int code) cdpExit = exit;
+
+  /// Test seam: how long after the first signal another one counts as the same
+  /// request. `timeout` signals its child and then its process group, so one
+  /// expiry can arrive twice.
+  @visibleForTesting
+  static Duration cdpSignalRepeatWindow = const Duration(seconds: 1);
+
+  /// Test seam: liveness check for a pid a session records (its `flutter run`,
+  /// its starter) or this start spawned (default [processAlive]).
   @visibleForTesting
   static bool Function(int pid) startIsAlive = processAlive;
 
@@ -318,8 +327,9 @@ final class StartCommand extends DowelCommand {
         'cdp-port',
         defaultsTo: null,
         help:
-            'Chrome DevTools Protocol port. When set, pre-launches Chrome '
-            'with --remote-debugging-port=N and runs flutter with -d web-server. '
+            'Chrome DevTools Protocol port. When set, runs flutter with '
+            '-d web-server and, once the app is served, launches Chrome on it '
+            'with --remote-debugging-port=N. '
             'Required for the commands that need the CDP port.',
       )
       ..addFlag(
@@ -329,7 +339,7 @@ final class StartCommand extends DowelCommand {
         defaultsTo: null,
         negatable: true,
         help:
-            'Run the pre-launched Chrome without a window (--headless=new, '
+            'Run the Chrome of --cdp-port without a window (--headless=new, '
             'window size 1440x900). Needs --cdp-port. DOWEL_HEADLESS=1 turns '
             'it on for every start that can use it.',
       )
@@ -451,6 +461,9 @@ final class StartCommand extends DowelCommand {
   /// the FIFO to hot-restart through, and the ports to reach it on. Only
   /// [vmServiceUri] is missing, and `booting` says so out loud so a reader
   /// can tell an interrupted start from a finished one.
+  ///
+  /// [starterPid] is for a session that only its `start` can finish, which is
+  /// a CDP one: see [isAbandonedCdpStart].
   static Map<String, dynamic> bootingState({
     required int pid,
     required String stdinPipe,
@@ -466,6 +479,7 @@ final class StartCommand extends DowelCommand {
     bool headless = false,
     bool background = false,
     List<String> flutterArgs = const <String>[],
+    int? starterPid,
   }) {
     return <String, dynamic>{
       // Absent rather than empty when there were none. A reader of this file
@@ -501,11 +515,28 @@ final class StartCommand extends DowelCommand {
       'dds': dds,
       'headless': headless,
       'background': background,
+      'starterPid': ?starterPid,
       'booting': true,
     };
   }
 
-  /// [booting] with the scraped [vmServiceUri] filled in, the marker gone and
+  /// [booting] with the Chrome that was launched for it.
+  ///
+  /// `startedAt` moves to now, because it promises that every recorded process
+  /// started before it: `stop` takes a younger pid for a reused number and
+  /// leaves it alone, which would leak this Chrome. `buildStartedAt` keeps the
+  /// time the build began.
+  static Map<String, dynamic> _withChrome(
+    Map<String, dynamic> booting,
+    int chromePid,
+  ) => <String, dynamic>{
+    ...booting,
+    'chromePid': chromePid,
+    'buildStartedAt': booting['startedAt'],
+    'startedAt': DateTime.now().toUtc().toIso8601String(),
+  };
+
+  /// [booting] with the scraped [vmServiceUri] filled in, the markers gone and
   /// the time of the call as `readyAt`.
   static Map<String, dynamic> readyState(
     Map<String, dynamic> booting, {
@@ -514,6 +545,7 @@ final class StartCommand extends DowelCommand {
     return Map<String, dynamic>.from(booting)
       ..['vmServiceUri'] = vmServiceUri
       ..['readyAt'] = DateTime.now().toUtc().toIso8601String()
+      ..remove('starterPid')
       ..remove('booting');
   }
 
@@ -867,6 +899,14 @@ final class StartCommand extends DowelCommand {
       final int cleared = await StopCommand().tearDown(ctx, state);
       return cleared == 0 ? null : cleared;
     }
+    if (await isAbandonedCdpStart(state)) {
+      ctx.output.info(
+        'The start of flutter run (pid $pid) was cut short before it finished; '
+        'clearing its session first.',
+      );
+      final int cleared = await StopCommand().tearDown(ctx, state);
+      return cleared == 0 ? null : cleared;
+    }
 
     // A start cut short by its caller leaves `booting` set after the app is
     // up. The log tells, and without it a caller that retries on 75 would
@@ -1038,8 +1078,8 @@ final class StartCommand extends DowelCommand {
   /// One line per input of the build that may differ from what the app of
   /// [state] was built from, and that a hot restart does not load.
   ///
-  /// A file only a person edits is measured against `startedAt`, so an edit
-  /// made while the build ran counts. The few that `flutter run` writes itself
+  /// A file only a person edits is measured against the start of the build, so
+  /// an edit made while it ran counts. The few that `flutter run` writes itself
   /// are measured against `readyAt`, or every start would refuse the reuse
   /// after it: `pub get` touches even an unchanged `pubspec.lock` once
   /// `pubspec.yaml` is newer.
@@ -1048,11 +1088,14 @@ final class StartCommand extends DowelCommand {
     Map<String, dynamic> state,
     _StartRequest request,
   ) {
-    final DateTime? startedAt = StopCommand.recordedAt(state);
-    final Object? rawReadyAt = state['readyAt'];
-    final DateTime? readyAt = rawReadyAt is String
-        ? DateTime.tryParse(rawReadyAt)
-        : null;
+    DateTime? time(String key) {
+      final Object? raw = state[key];
+      return raw is String ? DateTime.tryParse(raw) : null;
+    }
+
+    final DateTime? startedAt =
+        time('buildStartedAt') ?? StopCommand.recordedAt(state);
+    final DateTime? readyAt = time('readyAt');
     if (startedAt == null || readyAt == null) {
       return <String>[
         'the session does not record when the app was built (startedAt and '
@@ -1211,7 +1254,10 @@ final class StartCommand extends DowelCommand {
   ///
   /// True when its age cannot be read: a wrong refusal costs one `stop`, a
   /// wrong "gone" replaces a live session.
-  Future<bool> _isSessionAlive(int pid, Map<String, dynamic> state) async {
+  static Future<bool> _isSessionAlive(
+    int pid,
+    Map<String, dynamic> state,
+  ) async {
     if (pid <= 1 || !startIsAlive(pid)) return false;
     final DateTime? recorded = StopCommand.recordedAt(state);
     if (recorded == null) return true;
@@ -1224,13 +1270,26 @@ final class StartCommand extends DowelCommand {
     }
   }
 
+  /// Whether [state] is a `--cdp-port` start whose own process is gone before
+  /// it finished. Waiting does not help then: the web server announces a VM
+  /// Service only to a browser, and that process was the one to open it. A
+  /// native build gets ready without its starter, and a session that never
+  /// recorded one (an older dowel) cannot be told, so neither counts.
+  static Future<bool> isAbandonedCdpStart(Map<String, dynamic> state) async {
+    final Object? starterPid = state['starterPid'];
+    return state['booting'] == true &&
+        state['cdpPort'] != null &&
+        starterPid is int &&
+        !await _isSessionAlive(starterPid, state);
+  }
+
   /// Whether this project's session still records [pid]. A `stop` or a
   /// `restart` from elsewhere can take it while a start waits, and what is on
   /// disk then belongs to another app.
   Future<bool> _stillRecords(int pid) async =>
       (await _ownSession())?['pid'] == pid;
 
-  ProcessGroupReaper _reaper() {
+  static ProcessGroupReaper _reaper() {
     return ProcessGroupReaper(
       kill: (int pid, ProcessSignal signal) => cdpKillPid(pid, signal),
       run: (String executable, List<String> arguments) =>
@@ -1390,10 +1449,73 @@ final class StartCommand extends DowelCommand {
     return DowelCommand.exitTryAgain;
   }
 
-  /// Handles the `--cdp-port=N` branch: validate, pre-launch Chrome, run
-  /// flutter on web-server, record the session, navigate Chrome, scrape the
-  /// VM Service URI, complete the record. Releases [lock] once the booting
-  /// record is written.
+  static String _cdpPortBusyMessage(int cdpPort) =>
+      'CDP port $cdpPort is already in use; pass --cdp-port <free-port> '
+      'or free it before running start.';
+
+  /// The argv of the Chrome that opens [url].
+  static List<String> _chromeArgs({
+    required int cdpPort,
+    required String profileDir,
+    required bool headless,
+    required String url,
+  }) => <String>[
+    // CDP wiring (load-bearing for tapir + this start command).
+    '--remote-debugging-port=$cdpPort',
+    '--remote-allow-origins=*',
+    '--user-data-dir=$profileDir',
+    // Tells Chrome it is automated. Shows the "Chrome is being controlled
+    // by automated test software" banner and implies several behaviors
+    // that quiet first-run noise without us listing each one.
+    '--enable-automation',
+    // First-run flow + default-browser prompt (fresh tmp profile would
+    // trigger a Welcome tab in front of the app).
+    '--no-first-run',
+    '--no-default-browser-check',
+    // Save-password + autofill prompts (Flutter web forms trigger these
+    // and the popups can intercept tapir:tap on the underlying widget).
+    '--disable-save-password-bubble',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    // MacAppCodeSignClone: on macOS Chrome copies its own bundle into the
+    // user temp folder at every launch and a killed Chrome never removes
+    // it, so each `start` would leave one behind.
+    '--disable-features=AutofillServerCommunication,PasswordLeakDetection,'
+        'PasswordManagerOnboarding,Translate,MediaRouter,OptimizationHints,'
+        'InterestFeedContentSuggestions,CalculateNativeWinOcclusion,'
+        'GlobalMediaControls,DestroyProfileOnBrowserClose,'
+        'AcceptCHFrame,AvoidUnnecessaryBeforeUnloadCheckSync,'
+        'MacAppCodeSignClone',
+    // Misc noise suppression. None of these change user-observable app
+    // behavior; they only quiet Chrome internals so automation is clean.
+    '--disable-translate',
+    '--disable-sync',
+    '--disable-background-networking',
+    '--disable-default-apps',
+    '--disable-extensions',
+    '--disable-component-extensions-with-background-pages',
+    '--disable-client-side-phishing-detection',
+    '--disable-hang-monitor',
+    '--disable-popup-blocking',
+    '--disable-prompt-on-repost',
+    '--disable-domain-reliability',
+    '--metrics-recording-only',
+    '--no-pings',
+    '--no-service-autorun',
+    // Performance: keep timers + renderer active when window not focused
+    // so tapir actions land on a live frame.
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-ipc-flooding-protection',
+    if (headless) ...<String>['--headless=new', '--window-size=1440,900'],
+    url,
+  ];
+
+  /// Handles the `--cdp-port=N` branch: validate, run flutter on web-server,
+  /// record the session, launch Chrome on the served app, scrape the VM
+  /// Service URI, complete the record. Releases [lock] once the booting record
+  /// is written.
   Future<int> _handleCdpBranch({
     required DowelContext ctx,
     required StartLock lock,
@@ -1442,9 +1564,8 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 4. Probe web port availability before spawning anything. A busy port
-    //    means flutter will fail immediately after Chrome is up, so fail fast
-    //    here and spawn nothing.
+    // 4. Probe web port availability before spawning anything, so a busy port
+    //    fails here rather than somewhere in the log of `flutter run`.
     final webPortFree = await cdpPortProbe(webPort);
     if (!webPortFree) {
       ctx.output.error(
@@ -1454,92 +1575,18 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 4b. Probe CDP port availability before spawning Chrome. A busy CDP port
-    //     means Chrome will fail to open the debug port, producing a misleading
-    //     "Is Chrome installed?" error. Fail fast here with an actionable message.
-    final cdpPortFree = await cdpPortProbe(cdpPort);
-    if (!cdpPortFree) {
-      ctx.output.error(
-        'CDP port $cdpPort is already in use; pass --cdp-port <free-port> '
-        'or free it before running start.',
-      );
+    // 4b. The same for the CDP port, while a busy one costs no build yet.
+    if (!await cdpPortProbe(cdpPort)) {
+      ctx.output.error(_cdpPortBusyMessage(cdpPort));
       return 1;
     }
 
-    // 5. Launch Chrome detached with debug port + dedicated user-data-dir.
-    final tmpRoot = cdpTmpProfileDirRoot ?? '/tmp';
-    final tmpProfileDir = '$tmpRoot/dowel-chrome-$cdpPort';
-    final chromeProcess = await cdpProcessStarter(chromeBinary, <String>[
-      // CDP wiring (load-bearing for tapir + this start command).
-      '--remote-debugging-port=$cdpPort',
-      '--remote-allow-origins=*',
-      '--user-data-dir=$tmpProfileDir',
-      // Tells Chrome it is automated. Shows the "Chrome is being controlled
-      // by automated test software" banner and implies several behaviors
-      // that quiet first-run noise without us listing each one.
-      '--enable-automation',
-      // First-run flow + default-browser prompt (fresh tmp profile would
-      // trigger Welcome dialog that blocks CDP Page.navigate).
-      '--no-first-run',
-      '--no-default-browser-check',
-      // Save-password + autofill prompts (Flutter web forms trigger these
-      // and the popups can intercept tapir:tap on the underlying widget).
-      '--disable-save-password-bubble',
-      '--password-store=basic',
-      '--use-mock-keychain',
-      // MacAppCodeSignClone: on macOS Chrome copies its own bundle into the
-      // user temp folder at every launch and a killed Chrome never removes
-      // it, so each `start` would leave one behind.
-      '--disable-features=AutofillServerCommunication,PasswordLeakDetection,'
-          'PasswordManagerOnboarding,Translate,MediaRouter,OptimizationHints,'
-          'InterestFeedContentSuggestions,CalculateNativeWinOcclusion,'
-          'GlobalMediaControls,DestroyProfileOnBrowserClose,'
-          'AcceptCHFrame,AvoidUnnecessaryBeforeUnloadCheckSync,'
-          'MacAppCodeSignClone',
-      // Misc noise suppression. None of these change user-observable app
-      // behavior; they only quiet Chrome internals so automation is clean.
-      '--disable-translate',
-      '--disable-sync',
-      '--disable-background-networking',
-      '--disable-default-apps',
-      '--disable-extensions',
-      '--disable-component-extensions-with-background-pages',
-      '--disable-client-side-phishing-detection',
-      '--disable-hang-monitor',
-      '--disable-popup-blocking',
-      '--disable-prompt-on-repost',
-      '--disable-domain-reliability',
-      '--metrics-recording-only',
-      '--no-pings',
-      '--no-service-autorun',
-      // Performance: keep timers + renderer active when window not focused
-      // so tapir actions land on a live frame.
-      '--disable-background-timer-throttling',
-      '--disable-renderer-backgrounding',
-      '--disable-backgrounding-occluded-windows',
-      '--disable-ipc-flooding-protection',
-      if (headless) ...<String>['--headless=new', '--window-size=1440,900'],
-      'about:blank',
-    ], mode: ProcessStartMode.detached);
-
-    // 6. Probe Chrome to confirm it opened the debug port; on failure kill it
-    //    so we never leak a runaway Chrome with no parent supervision.
-    try {
-      await cdpChromeProber(cdpPort, const Duration(seconds: 10));
-    } catch (_) {
-      chromeProcess.kill();
-      ctx.output.error(
-        'Chrome failed to open debug port $cdpPort. Is Chrome installed?',
-      );
-      return 1;
-    }
-
-    // 7. Build flutter argv: always -d web-server here (chrome target would
-    //    auto-launch its own conflicting Chrome). Path construction below is
-    //    pure (no I/O); the side-effecting log + FIFO creation happens inside
-    //    the try so a failure there still reaps the already-launched Chrome.
+    // 5. Build flutter argv: always -d web-server here (chrome target would
+    //    auto-launch its own conflicting Chrome).
     final logFile = File('${_logDir()}/flutter-dev.log');
     final fifoPath = '${_logDir()}/flutter-dev.fifo';
+    final tmpProfileDir =
+        '${cdpTmpProfileDirRoot ?? '/tmp'}/dowel-chrome-$cdpPort';
 
     final flutterArgs = flutterArgsFor(
       device: 'web-server',
@@ -1551,21 +1598,25 @@ final class StartCommand extends DowelCommand {
       extra: extraFlutterArgs,
     );
 
-    // The flutter wrapper handle + captured PIDs are held nullable so the
-    // failure-cleanup catch can reap whatever was already spawned, regardless
-    // of which step (log/FIFO setup, PID capture, navigate, scrape) threw.
+    // The handles + captured PIDs are held nullable so the failure-cleanup
+    // catch can reap whatever was already spawned, regardless of which step
+    // (log/FIFO setup, PID capture, Chrome, scrape) threw. A signal throws
+    // from the long waits and from the checks between the steps only: a spawn
+    // it hits is finished first, or its process would have no pid to reap.
     Process? flutterProcess;
+    Process? chromeProcess;
     int? holderPid;
     int? childPid;
     bool recorded = false;
+    final _StartInterrupt interrupt = _StartInterrupt();
     try {
-      // 8. Prepare the log file + FIFO. Inside the try so a failure here still
-      //    reaps the already-launched Chrome + tmp profile dir.
+      // 6. Prepare the log file + FIFO.
       await logFile.parent.create(recursive: true);
       await logFile.writeAsString('');
       await _ensureFifo(fifoPath);
+      interrupt.check();
 
-      // 9. Spawn flutter with the existing FIFO wrapper pattern.
+      // 7. Spawn flutter with the existing FIFO wrapper pattern.
       flutterProcess = await _spawnFlutterWrapper(
         flutterArgs: flutterArgs,
         fifoPath: fifoPath,
@@ -1581,10 +1632,9 @@ final class StartCommand extends DowelCommand {
         );
       }
 
-      // 10. Record the session BEFORE the waits. The web compile is the longest
-      //     of them, so a caller that gives up during it still has the pids to
-      //     reap, and a second start sees this one.
-      final Map<String, dynamic> booting = bootingState(
+      // 8. Record the session BEFORE the waits. The web compile is the longest
+      //    of them, so `stop` and a second start can see this one during it.
+      Map<String, dynamic> booting = bootingState(
         pid: childPid,
         stdinPipe: fifoPath,
         stdinHolderPid: holderPid,
@@ -1592,44 +1642,65 @@ final class StartCommand extends DowelCommand {
         vmServicePort: vmServicePort,
         profileStatic: profileStatic,
         device: device,
-        chromePid: chromeProcess.pid,
+        chromePid: null,
         tmpProfileDir: tmpProfileDir,
         cdpPort: cdpPort,
         dds: ddsOn,
         headless: headless,
         flutterArgs: extraFlutterArgs,
+        starterPid: pid,
       );
       await StateFile.write(booting);
       recorded = true;
       await lock.release();
 
-      // 11. Wait for the web server to be ready (look for "is being served at"
-      //     line in the log), then navigate Chrome FIRST so the debug service
-      //     has a client to emit the VM Service URI to. Scraping the URI before
-      //     navigation deadlocks: -d web-server only emits "Debug service
-      //     listening on ws://..." AFTER a debugger client connects.
-      await _runWebServerReadyWait(
-        logFile,
-        scrapeTimeout,
-        flutterPid: childPid,
+      // 9. Wait for the web server to be ready (look for "is being served at"
+      //    line in the log).
+      await interrupt.during(
+        _runWebServerReadyWait(logFile, scrapeTimeout, flutterPid: childPid),
       );
-      await cdpChromeNavigator(cdpPort, 'http://localhost:$webPort/');
-      // Chrome started on about:blank leaves the navigated page without
-      // focus: `document.hasFocus()` stays false until it is activated. On a
-      // headed Chrome this would raise the window, so the Chrome of a session
-      // that replaced this one, which may be headed, is left alone.
-      if (headless && await _stillRecords(childPid)) {
-        await cdpPageActivator(cdpPort);
-      }
 
-      // 12. NOW scrape the VM Service URI emitted by DWDS once Chrome
-      //     connected, and complete the record, unless a replacement session
-      //     (which logs to the same file) took it meanwhile.
-      final vmServiceUri = await _runVmServiceScrape(logFile, scrapeTimeout);
+      // 10. Launch Chrome on the app. A replacement session or a stranger may
+      //     hold the CDP port since the build began: Chrome would open its tab
+      //     in the browser that already uses the profile, and the probe would
+      //     take that other browser for ours.
+      if (!await _stillRecords(childPid)) {
+        throw StateError(_replacedMessage(childPid));
+      }
+      if (!await cdpPortProbe(cdpPort)) {
+        throw StateError(_cdpPortBusyMessage(cdpPort));
+      }
+      interrupt.check();
+      chromeProcess = await cdpProcessStarter(
+        chromeBinary,
+        _chromeArgs(
+          cdpPort: cdpPort,
+          profileDir: tmpProfileDir,
+          headless: headless,
+          url: 'http://localhost:$webPort/',
+        ),
+        mode: ProcessStartMode.detached,
+      );
+
+      // 11. Record Chrome before the probe, so `stop` finds it from here on.
+      if (!await _stillRecords(childPid)) {
+        throw StateError(_replacedMessage(childPid));
+      }
+      booting = _withChrome(booting, chromeProcess.pid);
+      await StateFile.write(booting);
+      await interrupt.during(_probeLaunchedChrome(cdpPort));
+
+      // 12. Scrape the VM Service URI emitted by DWDS once Chrome connected,
+      //     and complete the record, unless a replacement session (which logs
+      //     to the same file) took it meanwhile.
+      final vmServiceUri = await interrupt.during(
+        _runVmServiceScrape(logFile, scrapeTimeout),
+      );
       if (!await _stillRecords(childPid)) {
         throw StateError(_replacedMessage(childPid));
       }
       await StateFile.write(readyState(booting, vmServiceUri: vmServiceUri));
+      interrupt.check();
 
       _warnIfVmServicePortIgnored(
         ctx,
@@ -1643,30 +1714,57 @@ final class StartCommand extends DowelCommand {
       ctx.output.success('log=${logFile.path}');
       return 0;
     } catch (error) {
-      // 13. Reap everything launched above so a post-Chrome failure leaks no
-      //     Chrome, no flutter web-server, no orphaned frontend_server, no
-      //     FIFO, no tmp profile dir, no session record, and holds none of the
-      //     ports the retry that usually follows will bind. The error surfaced
-      //     to the operator is the ORIGINAL throw, never a cleanup error.
-      // A TimeoutException prints its Duration first; the message already
-      // names the deadline.
-      final Object reason = error is TimeoutException
-          ? (error.message ?? error)
-          : error;
-      ctx.output.error('CDP start failed after launch: $reason');
-      await _reapAfterCdpFailure(
-        ctx: ctx,
-        flutterProcess: flutterProcess,
-        holderPid: holderPid,
-        childPid: childPid,
-        chromeProcess: chromeProcess,
-        webPort: webPort,
-        cdpPort: cdpPort,
-        fifoPath: fifoPath,
-        tmpProfileDir: tmpProfileDir,
-        recorded: recorded,
+      // 13. Reap everything launched above so a failure leaks no Chrome, no
+      //     flutter web-server, no orphaned frontend_server, no FIFO, no tmp
+      //     profile dir, no session record, and holds none of the ports the
+      //     retry that usually follows will bind. The error surfaced to the
+      //     operator is the ORIGINAL throw, never a cleanup error.
+      final bool interrupted = error is _StartInterrupted;
+      if (!interrupted) {
+        // A TimeoutException prints its Duration first; the message already
+        // names the deadline.
+        final Object reason = error is TimeoutException
+            ? (error.message ?? error)
+            : error;
+        ctx.output.error('CDP start failed after launch: $reason');
+      }
+      try {
+        await _reapAfterCdpFailure(
+          ctx: ctx,
+          flutterProcess: flutterProcess,
+          holderPid: holderPid,
+          childPid: childPid,
+          chromeProcess: chromeProcess,
+          webPort: webPort,
+          cdpPort: cdpPort,
+          fifoPath: fifoPath,
+          tmpProfileDir: tmpProfileDir,
+          recorded: recorded,
+        );
+        // After the reap: whoever sent the signal may have closed the pipe
+        // this writes to, and that error would end the process.
+        if (interrupted) {
+          ctx.output.warning('The start was interrupted: $error.');
+        }
+      } finally {
+        // Ends the process here rather than by returning the code: the MCP
+        // server runs this too, and the handler took the signal from it.
+        interrupt.endProcessIfSignalled();
+      }
+      return interrupt.exitCode ?? 1;
+    } finally {
+      await interrupt.cancel();
+    }
+  }
+
+  /// Waits until the Chrome this start launched answers on [cdpPort].
+  Future<void> _probeLaunchedChrome(int cdpPort) async {
+    try {
+      await cdpChromeProber(cdpPort, const Duration(seconds: 10));
+    } catch (_) {
+      throw StateError(
+        'Chrome failed to open debug port $cdpPort. Is Chrome installed?',
       );
-      return 1;
     }
   }
 
@@ -1691,7 +1789,7 @@ final class StartCommand extends DowelCommand {
     required Process? flutterProcess,
     required int? holderPid,
     required int? childPid,
-    required Process chromeProcess,
+    required Process? chromeProcess,
     required int webPort,
     required int cdpPort,
     required String fifoPath,
@@ -1718,11 +1816,13 @@ final class StartCommand extends DowelCommand {
     }
 
     // 2. Chrome's group: its renderer and GPU helpers, and the CDP port.
-    final ReapResult chrome = await reaper.reap(
-      chromeProcess.pid,
-      ports: <int>[cdpPort],
-    );
-    _warnUnreaped(ctx, 'Chrome pid=${chromeProcess.pid}', chrome);
+    if (chromeProcess != null) {
+      final ReapResult chrome = await reaper.reap(
+        chromeProcess.pid,
+        ports: <int>[cdpPort],
+      );
+      _warnUnreaped(ctx, 'Chrome pid=${chromeProcess.pid}', chrome);
+    }
 
     // 3. Delete the FIFO file, unless it is a replacement session's by now.
     if (recorded && childPid != null && !await _stillRecords(childPid)) return;
@@ -1733,12 +1833,16 @@ final class StartCommand extends DowelCommand {
       // Non-fatal: a stale FIFO is harmless.
     }
 
-    // 4. Delete the tmp profile dir (mirrors _reapChrome's rm).
-    try {
-      final dir = Directory(tmpProfileDir);
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-    } catch (_) {
-      // Non-fatal: a stale profile directory is not worth surfacing.
+    // 4. Delete the tmp profile dir (mirrors _reapChrome's rm). It is named
+    //    after the CDP port, so without a Chrome of our own it can be the one
+    //    of whoever took that port.
+    if (chromeProcess != null) {
+      try {
+        final dir = Directory(tmpProfileDir);
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      } catch (_) {
+        // Non-fatal: a stale profile directory is not worth surfacing.
+      }
     }
 
     // 5. Delete the record, last: until then a new start reads it as a dead
@@ -1889,7 +1993,7 @@ final class StartCommand extends DowelCommand {
   }) => _waitForWebServerReady(logFile, timeoutSeconds, flutterPid: flutterPid);
 
   /// Wait until the web-server log emits "is being served at" so the URL
-  /// is bound and Chrome's navigation will not race the bind.
+  /// is bound before Chrome opens it.
   ///
   /// Bounded by the resolved `--timeout`, like the scrape that follows. A
   /// literal 60 s used to fail a start whose web compile ran long under load
@@ -2089,96 +2193,6 @@ final class StartCommand extends DowelCommand {
         );
       };
 
-  /// Production Chrome Page.navigate.
-  @visibleForTesting
-  static Future<void> defaultChromeNavigate(int port, String url) =>
-      _callPage(port, 'Page.navigate', <String, dynamic>{'url': url});
-
-  /// Production Chrome Page.bringToFront.
-  @visibleForTesting
-  static Future<void> defaultPageActivate(int port) =>
-      _callPage(port, 'Page.bringToFront', const <String, dynamic>{});
-
-  /// Sends one CDP [method] to the page of the Chrome on [port] and waits for
-  /// the answer: HTTP /json + WebSocket connect + JSON-RPC send + close.
-  /// Inline duplicate of tapir's CdpClient at smaller scope (V1 cross-package
-  /// inversion avoidance).
-  static Future<void> _callPage(
-    int port,
-    String method,
-    Map<String, dynamic> params,
-  ) async {
-    // The Page domain requires a TARGET (page) WebSocket, not the
-    // BROWSER-level WS that /json/version exposes. /json lists every
-    // attached target with its own webSocketDebuggerUrl. Pick the first
-    // page-type target (the about:blank tab Chrome opened on launch).
-    final client = HttpClient();
-    String wsUrl;
-    try {
-      final req = await client.getUrl(Uri.parse('http://localhost:$port/json'));
-      final resp = await req.close();
-      if (resp.statusCode != 200) {
-        throw StateError(
-          'Chrome /json returned ${resp.statusCode} on port $port.',
-        );
-      }
-      final body = await resp.transform(utf8.decoder).join();
-      final targets = jsonDecode(body) as List<dynamic>;
-      final pageTarget = targets.whereType<Map<String, dynamic>>().firstWhere(
-        (t) => t['type'] == 'page',
-        orElse: () => throw StateError(
-          'No page-type target in Chrome /json on port $port.',
-        ),
-      );
-      wsUrl = pageTarget['webSocketDebuggerUrl'] as String;
-    } finally {
-      client.close(force: true);
-    }
-
-    final ws = await WebSocket.connect(wsUrl);
-    try {
-      final completer = Completer<void>();
-      ws.listen(
-        (raw) {
-          if (completer.isCompleted) return;
-          try {
-            final decoded = jsonDecode(raw as String);
-            if (decoded is Map && decoded['id'] == 1) {
-              if (decoded['error'] != null) {
-                completer.completeError(
-                  StateError('CDP $method failed: ${decoded['error']}'),
-                );
-              } else {
-                completer.complete();
-              }
-            }
-          } catch (e, st) {
-            completer.completeError(e, st);
-          }
-        },
-        onError: completer.completeError,
-        onDone: () {
-          if (!completer.isCompleted) {
-            completer.completeError(
-              StateError('CDP WebSocket closed before $method ack.'),
-            );
-          }
-        },
-        cancelOnError: true,
-      );
-      ws.add(
-        jsonEncode(<String, dynamic>{
-          'id': 1,
-          'method': method,
-          'params': params,
-        }),
-      );
-      await completer.future.timeout(const Duration(seconds: 10));
-    } finally {
-      await ws.close();
-    }
-  }
-
   /// The notice for a `--vm-service-port` the device did not honour, or null
   /// when [vmServiceUri] already carries [requestedPort].
   ///
@@ -2283,5 +2297,87 @@ final class StartCommand extends DowelCommand {
     // Strip the trailing `/state.json` segment.
     final lastSlash = statePath.lastIndexOf('/');
     return lastSlash == -1 ? statePath : statePath.substring(0, lastSlash);
+  }
+}
+
+/// Thrown into a start that [_StartInterrupt] saw a signal for.
+final class _StartInterrupted implements Exception {
+  const _StartInterrupted(this.signal);
+
+  final ProcessSignal signal;
+
+  @override
+  String toString() => '$signal';
+}
+
+/// Holds SIGINT and SIGTERM back while a start has processes to lose, so that
+/// it can reap them first. [cancel] gives both their default effect back.
+///
+/// SIGHUP is left out: `nohup` sets it to ignored and a handler would undo
+/// that.
+final class _StartInterrupt {
+  _StartInterrupt() {
+    for (final ProcessSignal signal in const <ProcessSignal>[
+      ProcessSignal.sigint,
+      ProcessSignal.sigterm,
+    ]) {
+      _subscriptions.add(
+        StartCommand.cdpSignalWatcher(signal).listen(_onSignal),
+      );
+    }
+  }
+
+  final List<StreamSubscription<ProcessSignal>> _subscriptions =
+      <StreamSubscription<ProcessSignal>>[];
+  final Completer<ProcessSignal> _arrived = Completer<ProcessSignal>();
+  final Stopwatch _sinceFirst = Stopwatch();
+  ProcessSignal? _signal;
+
+  /// 128 plus the signal number, or null while there was none.
+  int? get exitCode {
+    final ProcessSignal? signal = _signal;
+    return signal == null ? null : _codeOf(signal);
+  }
+
+  static int _codeOf(ProcessSignal signal) => 128 + signal.signalNumber;
+
+  void _onSignal(ProcessSignal signal) {
+    if (_signal == null) {
+      _signal = signal;
+      _sinceFirst.start();
+      _arrived.complete(signal);
+      return;
+    }
+    // Asked again: end without the rest of the reap. The record is still there
+    // and names a starter that is gone, so the next start cleans up.
+    if (_sinceFirst.elapsed >= StartCommand.cdpSignalRepeatWindow) {
+      StartCommand.cdpExit(_codeOf(signal));
+    }
+  }
+
+  /// Throws when a signal has arrived.
+  void check() {
+    final ProcessSignal? signal = _signal;
+    if (signal != null) throw _StartInterrupted(signal);
+  }
+
+  /// [wait], cut short by a signal. Only for a wait that can be abandoned.
+  Future<T> during<T>(Future<T> wait) => Future.any(<Future<T>>[
+    wait,
+    _arrived.future.then<T>(
+      (ProcessSignal signal) => throw _StartInterrupted(signal),
+    ),
+  ]);
+
+  void endProcessIfSignalled() {
+    final int? code = exitCode;
+    if (code != null) StartCommand.cdpExit(code);
+  }
+
+  Future<void> cancel() async {
+    for (final StreamSubscription<ProcessSignal> subscription
+        in _subscriptions) {
+      await subscription.cancel();
+    }
   }
 }

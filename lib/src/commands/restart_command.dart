@@ -129,7 +129,7 @@ final class RestartCommand extends DowelCommand {
       defaultsTo: null,
       negatable: true,
       help:
-          'Run the pre-launched Chrome without a window. Needs a CDP port, '
+          'Run the Chrome of the CDP port without a window. Needs a CDP port, '
           'given here or kept. Omit to keep the previous session\'s mode.',
     );
     parser.addFlag(

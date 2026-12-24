@@ -196,6 +196,37 @@ void main() {
       expect(output.content, contains('dowel start'));
     });
 
+    for (final (String label, int? cdpPort, int starterPid, bool cutShort)
+        in <(String, int?, int, bool)>[
+          ('a CDP start whose starter is gone', 9222, 99999999, true),
+          ('a CDP start that still runs', 9222, pid, false),
+          ('a native start whose starter is gone', null, 99999999, false),
+        ]) {
+      test('tells whether waiting helps after $label', () async {
+        await StateFile.write(<String, dynamic>{
+          'pid': pid,
+          'vmServiceUri': null,
+          'booting': true,
+          'cdpPort': cdpPort,
+          'starterPid': starterPid,
+          'startedAt': DateTime.now().toUtc().toIso8601String(),
+          'projectRoot': Directory.current.path,
+        });
+
+        final output = BufferedOutput();
+        await StatusCommand().handle(
+          DowelContext.bare(MapInput(const {}), output),
+        );
+
+        expect(
+          output.content,
+          cutShort
+              ? allOf(contains('cut short'), contains('dowel start'))
+              : allOf(contains('dowel status'), isNot(contains('dowel start'))),
+        );
+      });
+    }
+
     test('never advises a second start while the app is building', () async {
       await StateFile.write(<String, dynamic>{
         'pid': pid,

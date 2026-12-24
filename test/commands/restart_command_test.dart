@@ -163,7 +163,6 @@ void main() {
           );
       StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpTmpProfileDirRoot = null;
       StartCommand.cdpFifoMaker = null;
@@ -212,7 +211,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -280,7 +278,6 @@ void main() {
             };
 
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -440,8 +437,6 @@ void main() {
                   : _FakeFlutterProcess(holderPid: 30, flutterPid: 31);
             };
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
-        StartCommand.cdpPageActivator = (port) async {};
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
@@ -453,7 +448,6 @@ void main() {
       tearDown(() {
         StartCommand.startIsMacOs = Platform.isMacOS;
         StartCommand.startEnvironment = Platform.environment;
-        StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
       });
 
       /// Restarts with [args] through the real parser.
@@ -473,7 +467,7 @@ void main() {
         final result = await restart(<String>[]);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, contains('--headless=new'));
+        expect(spawned.last, contains('--headless=new'));
         expect((await StateFile.read())!['headless'], isTrue);
       });
 
@@ -484,7 +478,8 @@ void main() {
         final result = await restart(<String>[]);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, isNot(contains('--headless=new')));
+        expect(spawned.last.first, '/fake/chrome');
+        expect(spawned.last, isNot(contains('--headless=new')));
       });
 
       test('--no-headless beats a recorded true', () async {
@@ -493,7 +488,8 @@ void main() {
         final result = await restart(<String>['--no-headless']);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, isNot(contains('--headless=new')));
+        expect(spawned.last.first, '/fake/chrome');
+        expect(spawned.last, isNot(contains('--headless=new')));
         expect((await StateFile.read())!['headless'], isFalse);
       });
 
@@ -503,7 +499,7 @@ void main() {
         final result = await restart(<String>['--headless']);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, contains('--headless=new'));
+        expect(spawned.last, contains('--headless=new'));
       });
 
       test('a background session comes back in the background', () async {
@@ -910,7 +906,6 @@ void main() {
           );
       StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpTmpProfileDirRoot = null;
       StartCommand.cdpFifoMaker = null;
@@ -997,7 +992,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -1062,7 +1056,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};

@@ -866,15 +866,15 @@ final class McpServer extends MCPServer with ToolsSupport {
               'type': 'string',
               'description':
                   'Chrome DevTools Protocol port as a numeric '
-                  'string. When set, pre-launches Chrome with '
-                  '`--remote-debugging-port=N` and runs flutter with '
-                  '`-d web-server`. Required for `tapir_resize` and '
+                  'string. When set, runs flutter with `-d web-server` and '
+                  'launches Chrome on the served app with '
+                  '`--remote-debugging-port=N`. Required for `tapir_resize` and '
                   '`tapir_device`. Omit for a plain start.',
             },
             'headless': <String, dynamic>{
               'type': 'boolean',
               'description':
-                  'Run the pre-launched Chrome without a window. Needs '
+                  'Run the Chrome of the CDP port without a window. Needs '
                   '`cdp-port`; refused without it. The page is 1440 by 757 '
                   'px. Omitted, it follows `DOWEL_HEADLESS=1` in the '
                   'server\'s environment, else `false`. Carried across a '

@@ -77,8 +77,10 @@ void main() {
         device: 'chrome',
         chromePid: null,
         tmpProfileDir: null,
-        cdpPort: null,
+        cdpPort: 9222,
+        starterPid: 4240,
       );
+      expect(state['starterPid'], 4240);
 
       final Map<String, dynamic> done = StartCommand.readyState(
         state,
@@ -87,6 +89,7 @@ void main() {
 
       expect(done['vmServiceUri'], equals('ws://127.0.0.1:8183/tok/ws'));
       expect(done.containsKey('booting'), isFalse);
+      expect(done.containsKey('starterPid'), isFalse);
       expect(done['pid'], equals(4242), reason: 'everything else survives');
       expect(done['stdinPipe'], equals('/tmp/x.fifo'));
     });
@@ -356,6 +359,116 @@ void main() {
       expect(result.code, 1);
       expect(result.content, contains('dowel hot-restart'));
       expect(spawned, isEmpty);
+    });
+
+    group('whose starter is gone', () {
+      const int appPid = 4243;
+      const int starter = 4244;
+      late Set<int> alive;
+
+      setUp(() {
+        alive = <int>{appPid};
+        StartCommand.startIsAlive = (int pid) => alive.contains(pid);
+        StopCommand.stopIsAlive = (int _) => false;
+        StopCommand.stopProcessRunner = (_, _) async =>
+            ProcessResult(0, 1, '', '');
+      });
+
+      tearDown(() {
+        StopCommand.stopIsAlive = StopCommand.defaultIsAlive;
+        StopCommand.stopProcessRunner = Process.run;
+      });
+
+      Future<void> seedBooting({
+        required int? cdpPort,
+        String logContent = 'compiling',
+      }) async {
+        await seedSession(
+          appPid: appPid,
+          booting: true,
+          logContent: logContent,
+        );
+        await StateFile.write(<String, dynamic>{
+          ...await ownRecord(),
+          'cdpPort': cdpPort,
+          'starterPid': starter,
+        });
+      }
+
+      // A browser the operator opened makes the log announce a URI, and the
+      // session is still one without a Chrome of its own.
+      for (final String logContent in <String>[
+        'compiling',
+        'Debug service listening on ws://127.0.0.1:8181/abc=/ws\n',
+      ]) {
+        test('is cleared when it is a booting CDP one, then starts '
+            '(log: ${logContent.trim()})', () async {
+          await seedBooting(cdpPort: 9222, logContent: logContent);
+
+          final result = await startMacos();
+
+          expect(result.code, 0, reason: result.content);
+          expect(result.content, contains('cut short'));
+          expect(stopSignals, contains(appPid));
+          expect((await ownRecord())['pid'], 4242);
+        });
+      }
+
+      test('counts a starter pid reused by a newer process as gone', () async {
+        alive = <int>{appPid, starter};
+        StartCommand.cdpProcessRunner =
+            (
+              String executable,
+              List<String> arguments, {
+              String? workingDirectory,
+              Map<String, String>? environment,
+              bool includeParentEnvironment = true,
+              bool runInShell = false,
+              Encoding? stdoutEncoding,
+              Encoding? stderrEncoding,
+            }) async => ProcessResult(
+              0,
+              0,
+              arguments.last == '$starter' ? '00:01' : '59:00',
+              '',
+            );
+        await seedBooting(cdpPort: 9222);
+        await StateFile.write(<String, dynamic>{
+          ...await ownRecord(),
+          'startedAt': DateTime.now()
+              .subtract(const Duration(minutes: 5))
+              .toUtc()
+              .toIso8601String(),
+        });
+
+        final result = await startMacos();
+
+        expect(result.code, 0, reason: result.content);
+        expect((await ownRecord())['pid'], 4242);
+      });
+
+      test('is left alone while the starter lives', () async {
+        alive = <int>{appPid, starter};
+        await seedBooting(cdpPort: 9222);
+
+        final result = await startMacos();
+
+        expect(result.code, DowelCommand.exitTryAgain);
+        expect(spawned, isEmpty);
+        expect(stopSignals, isEmpty);
+      });
+
+      test('is left alone when it is a native one, which gets ready without '
+          'it', () async {
+        await seedBooting(cdpPort: null);
+
+        final result = await startMacos();
+
+        expect(result.code, DowelCommand.exitTryAgain);
+        expect(result.content, contains('still building'));
+        expect(spawned, isEmpty);
+        expect(stopSignals, isEmpty);
+      });
     });
 
     test('clears a dead session, then starts', () async {
