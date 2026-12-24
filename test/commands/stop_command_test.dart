@@ -637,7 +637,7 @@ android {
       expect(File(StateFile.path).existsSync(), isFalse);
     });
 
-    test('never reaches for adb on a web, desktop or iOS target', () async {
+    test('never reaches for adb on a target that is not Android', () async {
       seedGradle('build.gradle', 'applicationId "com.example.uptizm"');
 
       for (final String device in <String>[
@@ -645,6 +645,7 @@ android {
         'edge',
         'web-server',
         'macos',
+        'flutter-tester',
         '00008110-001A2B3C4D5E601E',
         '4B2C9F0E-7D31-4A5B-9C8E-1F2A3B4C5D6E',
         // The 40-hex UDID of a pre-2018 iPhone.
