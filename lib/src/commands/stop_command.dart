@@ -7,11 +7,14 @@ import '../console/dowel_context.dart';
 import '../console/command_boot.dart';
 import '../state/state_file.dart';
 import 'helpers/process_group_reaper.dart';
+import 'reload_command.dart';
 import 'start_command.dart';
 
 /// Stops the recorded `flutter run` and returns only once it is gone.
 ///
-/// The flutter tool's whole process group is SIGTERMed (so `frontend_server`
+/// Outside a browser session the flutter tool is first asked to quit with
+/// `q`, because only then does it delete the compiled app it synced to the
+/// device. Its whole process group is then SIGTERMed (so `frontend_server`
 /// and the other children go with it rather than being orphaned), waited on
 /// for [stopGracePeriod], then SIGKILLed and waited on again; a browser
 /// session's web port is waited on too. The FIFO and the session are deleted
@@ -32,13 +35,14 @@ final class StopCommand extends DowelCommand {
 
   /// Returns true when the process [pid] is still alive.
   ///
-  /// Default implementation runs `ps -p <pid>` and checks the exit code.
+  /// Default implementation reads `ps -o stat= -p <pid>`.
   @visibleForTesting
   static bool Function(int) stopIsAlive = defaultIsAlive;
 
-  /// How long each wait of a reap may last: for the process group after
-  /// SIGTERM, after SIGKILL, and for its ports. Defaults to 5 s; a reap
-  /// returns as soon as everything is gone, so this bounds only a stuck app.
+  /// How long each wait may last: for the flutter tool after `q`, for the
+  /// process group after SIGTERM, after SIGKILL, and for its ports. Defaults
+  /// to 5 s; a wait ends as soon as everything is gone, so this bounds only a
+  /// stuck app.
   @visibleForTesting
   static Duration stopGracePeriod = const Duration(seconds: 5);
 
@@ -56,12 +60,20 @@ final class StopCommand extends DowelCommand {
   static Future<bool> Function(int port) stopPortProbe =
       StartCommand.defaultPortProbe;
 
-  /// Default liveness probe: exits 0 when the process exists on POSIX.
+  /// How long the write of `q` may take. Defaults to 5 s, because a loaded
+  /// machine can take over a second to start the writing shell. A live flutter
+  /// tool holds its FIFO open, so only a FIFO nobody reads uses all of it.
+  @visibleForTesting
+  static Duration stopQuitWriteTimeout = const Duration(seconds: 5);
+
+  /// Default liveness probe. A zombie is gone: under a pid 1 that reaps
+  /// nothing (a container entrypoint) it stays listed for good.
   @visibleForTesting
   static bool defaultIsAlive(int pid) {
     try {
-      final result = Process.runSync('ps', ['-p', '$pid']);
-      return result.exitCode == 0;
+      final result = Process.runSync('ps', ['-o', 'stat=', '-p', '$pid']);
+      return result.exitCode == 0 &&
+          !(result.stdout as String).trim().startsWith('Z');
     } catch (_) {
       return false;
     }
@@ -110,8 +122,10 @@ final class StopCommand extends DowelCommand {
   Future<int> tearDown(DowelContext ctx, Map<String, dynamic> state) async {
     // 1. flutter run and its whole process group (frontend_server, the web
     //    server, device helpers), waited on so a `start` straight after this
-    //    one does not race a port the old tool still holds.
+    //    one does not race a port the old tool still holds. Asked to quit
+    //    first, then reaped whatever came of that.
     final pid = state['pid'] as int?;
+    if (pid != null) await _askToQuit(ctx, pid, state);
     final ReapResult? app = pid == null
         ? null
         : await _reapApp(ctx, pid, state);
@@ -143,9 +157,7 @@ final class StopCommand extends DowelCommand {
     }
 
     // 4. Chrome process + tmp profile dir (CDP mode only; absent in non-CDP
-    //    runs). Mirrors the SIGTERM-grace-SIGKILL-rm pattern from
-    //    tapir/lib/src/utils/chrome_reaper.dart without importing
-    //    that package (no cross-package dep on a downstream plugin).
+    //    runs): SIGTERM, grace, SIGKILL, then the dir.
     final chromePid = state['chromePid'] as int?;
     if (chromePid != null) {
       await _reapChrome(
@@ -178,6 +190,53 @@ final class StopCommand extends DowelCommand {
     await StateFile.delete();
     ctx.output.success('state.json removed.');
     return 0;
+  }
+
+  /// Sends `q` to the flutter tool and waits, up to [stopGracePeriod], for it
+  /// to exit.
+  ///
+  /// `flutter run` keeps the compiled app (`main.dart.dill` and `build/`, tens
+  /// of megabytes) in a temp directory made by the app's VM: on this machine
+  /// for `flutter-tester` and macOS, in the app's container when it is
+  /// sandboxed. It deletes that directory when it quits on `q`; on a signal it
+  /// stops the app and leaves it. A browser session has none.
+  ///
+  /// Best effort: a tool that ignores the key (it does during a reload) is
+  /// left to the reap, with a warning.
+  Future<void> _askToQuit(
+    DowelContext ctx,
+    int pid,
+    Map<String, dynamic> state,
+  ) async {
+    // 1. Skip a tool that has nothing to delete or cannot read the key.
+    final String? pipePath = state['stdinPipe'] as String?;
+    if (pipePath == null || !File(pipePath).existsSync()) return;
+    if (StartCommand.browserDevices.contains(state['device'])) return;
+    final File log = File('${File(pipePath).parent.path}/flutter-dev.log');
+    if (StartCommand.isBuilding(state, log)) return;
+    if (!stopIsAlive(pid) || await _isReused(pid, state)) return;
+
+    // 2. Write it, then give the tool the time to clean up and exit.
+    final ({int? exitCode, String stderr}) write =
+        await FlutterKeystroke.writeKey(
+          'q',
+          pipePath,
+          timeout: stopQuitWriteTimeout,
+        );
+    if (write.exitCode == 0) {
+      final Stopwatch clock = Stopwatch()..start();
+      while (clock.elapsed < stopGracePeriod) {
+        if (!stopIsAlive(pid)) {
+          ctx.output.success('flutter run pid=$pid quit on `q`.');
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+    ctx.output.warning(
+      'flutter run pid=$pid did not quit on `q`, so the compiled app may stay '
+      'in the temp directory of the device.',
+    );
   }
 
   /// The reaper `stop` runs with its own seams, so a test drives both the
