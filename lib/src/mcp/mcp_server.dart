@@ -14,6 +14,7 @@ import '../console/dowel_input.dart';
 import '../console/dowel_output.dart';
 import '../console/dowel_registry.dart';
 import '../console/dowel_version.dart';
+import '../commands/start_command.dart';
 import '../console/command_boot.dart';
 import '../state/state_file.dart';
 import '../vm/vm_service_client.dart';
@@ -78,6 +79,9 @@ final class McpServer extends MCPServer with ToolsSupport {
            version: dowelVersion,
          ),
        ) {
+    // `start` and `restart` run in this process, and a client drops a tool
+    // call long before the wait of the CLI is over.
+    StartCommand.queueWait = Duration.zero;
     _registerTools();
   }
 
@@ -594,13 +598,10 @@ final class McpServer extends MCPServer with ToolsSupport {
         return 'Boot a Flutter app in detached mode and record its VM '
             'Service URI for downstream tools.\n'
             '\n'
-            'Spawns `flutter run -d <device>` as a background process and '
-            'writes the resulting VM Service URI + pid + web port to a '
-            'session file under `~/.dowel/sessions/`, keyed by project. '
-            'Other tools (dowel_status, dowel_logs, tapir_*, crumbs_*, '
-            'dowel_tinker) read it to find the running app. Sessions are '
-            'PER PROJECT, so two projects can be driven at once and neither '
-            'overwrites the other.\n'
+            'Spawns `flutter run -d <device>` in the background and records '
+            'it in a session file under `~/.dowel/sessions/`, where the '
+            'other tools find the running app. Sessions are PER PROJECT, so '
+            'two projects can be driven at once.\n'
             '\n'
             'Usage:\n'
             '- Call this BEFORE invoking any plugin tool (tapir_snap, '
@@ -608,16 +609,14 @@ final class McpServer extends MCPServer with ToolsSupport {
             '- Default device is `chrome` (web, port 3100); pass `device: '
             '"macos"` for desktop, or `device: "<serial>"` for a connected '
             'mobile.\n'
-            '- Returns once the VM Service URI is captured; the Flutter '
-            'process keeps running in the background.\n'
-            '- IF THIS CALL TIMES OUT, the app is probably still starting '
-            'rather than broken: a cold iOS or Android build routinely takes '
-            'longer than an MCP client allows a single tool call. The '
-            'session is recorded before the wait, so call dowel_status to '
-            'see it. A `booting: true` there means the app is up and the URI '
-            'has not landed yet; the next connected tool call recovers it '
-            'from the log. Do NOT re-run start, and do NOT hand-write the '
-            'state file.\n'
+            '- Returns once the VM Service URI is captured.\n'
+            '- IF THIS CALL TIMES OUT, the app is probably still starting: a '
+            'cold iOS or Android build takes longer than an MCP client '
+            'allows a single tool call. The session is recorded before the '
+            'wait, so call dowel_status to see it. A `booting: true` there '
+            'means the URI has not landed yet; the next connected tool call '
+            'recovers it from the log. Do NOT re-run start, and do NOT '
+            'hand-write the state file.\n'
             '- To stop call `dowel_stop`. To full-cycle restart call '
             '`dowel_restart`. For source-change reload call '
             '`dowel_reload` (state preserved) or `dowel_hot_restart` '
@@ -625,7 +624,13 @@ final class McpServer extends MCPServer with ToolsSupport {
             '- Refused when this project already has a live app: exit 1 when '
             'it is up (use dowel_hot_restart, dowel_restart or dowel_stop), '
             'exit 75 while it is still building (follow dowel_status). A '
-            'session whose app is gone is cleared first.';
+            'session whose app is gone is cleared first.\n'
+            '- `reuse: true` hot restarts that live app instead when it still '
+            'is what this call would build, and exits 1 with the reasons when '
+            'not: then call dowel_restart.\n'
+            '- Exit 75 with "queued": as many starts are running as '
+            '`DOWEL_START_SLOTS` allows and nothing was started. Make the '
+            'same call again.';
 
       case 'stop':
         return 'Stop the currently-running Flutter app and clear its state '
@@ -689,8 +694,11 @@ final class McpServer extends MCPServer with ToolsSupport {
             'Usage:\n'
             '- Every parameter is optional; an omitted one keeps the value '
             'of the prior `dowel_start` (device, ports, CDP port, build mode, '
-            'extra flutter arguments).\n'
-            '- Pass a parameter only to change that one setting.';
+            'headless and background modes, extra flutter arguments).\n'
+            '- Pass a parameter only to change that one setting.\n'
+            '- Exit 75 with "queued": as many starts are running as '
+            '`DOWEL_START_SLOTS` allows. Nothing was stopped; make the same '
+            'call again.';
 
       case 'reload':
         return 'Hot reload the running Flutter app.\n'
@@ -863,6 +871,34 @@ final class McpServer extends MCPServer with ToolsSupport {
                   '`-d web-server`. Required for `tapir_resize` and '
                   '`tapir_device`. Omit for a plain start.',
             },
+            'headless': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Run the pre-launched Chrome without a window. Needs '
+                  '`cdp-port`; refused without it. The page is 1440 by 757 '
+                  'px. Omitted, it follows `DOWEL_HEADLESS=1` in the '
+                  'server\'s environment, else `false`. Carried across a '
+                  'restart.',
+            },
+            'background': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Keep a macOS app from coming to the front when flutter '
+                  'run attaches to it. Needs `device: "macos"` on a macOS '
+                  'host; refused otherwise. Omitted, it follows '
+                  '`DOWEL_BACKGROUND=1` in the server\'s environment, else '
+                  '`false`. Carried across a restart.',
+            },
+            'reuse': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Hot restart this project\'s running app instead of '
+                  'refusing. Refused, with the app left alone, when a setting '
+                  'of this call differs from the running app, for a profile '
+                  'build, and when pubspec files, native sources or define '
+                  'files changed since it was built. Without a running app it '
+                  'is a plain start. Default `false`.',
+            },
             'timeout': <String, dynamic>{
               'type': 'string',
               'description':
@@ -917,6 +953,20 @@ final class McpServer extends MCPServer with ToolsSupport {
               'description':
                   'Profile build on a device. Omit to keep the '
                   'prior session\'s build mode; `false` forces a debug build.',
+            },
+            'headless': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Chrome without a window; needs a CDP port, given or kept. '
+                  'Omit to keep the prior session\'s mode; `false` brings the '
+                  'window back.',
+            },
+            'background': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Keep a macOS app from coming to the front when flutter '
+                  'run attaches to it. Omit to keep the prior session\'s '
+                  'mode; `false` turns it off.',
             },
             'flutter-arg': <String, dynamic>{
               'type': 'array',

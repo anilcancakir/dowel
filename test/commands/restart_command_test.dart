@@ -1,7 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dart_mcp/client.dart';
 import 'package:dowel/dowel.dart';
+import 'package:dowel/src/mcp/mcp_filter_config.dart';
+import 'package:dowel/src/mcp/mcp_server.dart';
+import 'package:dowel/src/state/start_lock.dart';
+import 'package:stream_channel/stream_channel.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -52,6 +57,21 @@ void main() {
       );
     });
 
+    test('neither offers --reuse nor carries what start records for it', () {
+      final parser = ArgParser();
+      RestartCommand().configure(parser);
+
+      expect(parser.options.keys, isNot(contains('reuse')));
+      expect(
+        RestartCommand.sessionOverridesFrom(<String, dynamic>{
+          'device': 'macos',
+          'dds': true,
+          'readyAt': '2026-12-24T10:00:00.000Z',
+        }),
+        <String, Object?>{'device': 'macos'},
+      );
+    });
+
     test('sessionOverridesFrom carries the prior ports and device', () {
       final Map<String, Object?> forwarded =
           RestartCommand.sessionOverridesFrom(<String, dynamic>{
@@ -79,6 +99,17 @@ void main() {
           'profile': 'debug',
         }),
         isEmpty,
+      );
+    });
+
+    test('sessionOverridesFrom carries headless and background, false '
+        'included', () {
+      expect(
+        RestartCommand.sessionOverridesFrom(<String, dynamic>{
+          'headless': false,
+          'background': true,
+        }),
+        equals(<String, Object?>{'headless': false, 'background': true}),
       );
     });
 
@@ -376,6 +407,309 @@ void main() {
         });
 
         expect(state!['profile'], 'debug');
+      });
+    });
+
+    group('opt-in switches', () {
+      late List<List<String>> spawned;
+      late int stops;
+
+      setUp(() {
+        spawned = <List<String>>[];
+        stops = 0;
+        StopCommand.stopKillFunction = (int _, ProcessSignal _) {
+          stops++;
+          return true;
+        };
+        StartCommand.startIsMacOs = true;
+        StartCommand.startEnvironment = <String, String>{};
+        StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
+        StartCommand.cdpProcessRunner = _fakeFlutterVersionRunner('3.50.0');
+        StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
+        StartCommand.cdpPortProbe = (_) async => true;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) async {
+              spawned.add(<String>[exec, ...args]);
+              return exec == '/fake/chrome'
+                  ? _SpyProcess(pid: 1111)
+                  : _FakeFlutterProcess(holderPid: 30, flutterPid: 31);
+            };
+        StartCommand.cdpChromeProber = (port, timeout) async {};
+        StartCommand.cdpChromeNavigator = (port, url) async {};
+        StartCommand.cdpPageActivator = (port) async {};
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
+        StartCommand.cdpVmServiceScraper = (_) async =>
+            'ws://127.0.0.1:8181/abc/ws';
+        StartCommand.cdpFifoMaker = (path) async {
+          File(path).writeAsStringSync('');
+        };
+      });
+
+      tearDown(() {
+        StartCommand.startIsMacOs = Platform.isMacOS;
+        StartCommand.startEnvironment = Platform.environment;
+        StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
+      });
+
+      /// Restarts with [args] through the real parser.
+      Future<({int code, String output})> restart(List<String> args) async {
+        final parser = ArgParser();
+        RestartCommand().configure(parser);
+        final output = BufferedOutput();
+        final int code = await RestartCommand().handle(
+          DowelContext.bare(ArgvInput.parse(parser, args), output),
+        );
+        return (code: code, output: output.content);
+      }
+
+      test('a headless session comes back headless', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: true);
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, contains('--headless=new'));
+        expect((await StateFile.read())!['headless'], isTrue);
+      });
+
+      test('a recorded false beats DOWEL_HEADLESS=1', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_HEADLESS': '1'};
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: false);
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, isNot(contains('--headless=new')));
+      });
+
+      test('--no-headless beats a recorded true', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: true);
+
+        final result = await restart(<String>['--no-headless']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, isNot(contains('--headless=new')));
+        expect((await StateFile.read())!['headless'], isFalse);
+      });
+
+      test('--headless uses the carried CDP port', () async {
+        await _writeFakeState(tempHome, cdpPort: 9333, headless: false);
+
+        final result = await restart(<String>['--headless']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.first, contains('--headless=new'));
+      });
+
+      test('a background session comes back in the background', () async {
+        await _writeFakeState(
+          tempHome,
+          cdpPort: null,
+          device: 'macos',
+          background: true,
+        );
+
+        final result = await restart(<String>[]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(spawned.single[2], contains('PATH='));
+        expect((await StateFile.read())!['background'], isTrue);
+      });
+
+      test(
+        'a carried mode the new device cannot take warns and is dropped',
+        () async {
+          await _writeFakeState(
+            tempHome,
+            cdpPort: null,
+            device: 'macos',
+            background: true,
+          );
+
+          final result = await restart(<String>['--device=chrome']);
+
+          expect(result.code, 0, reason: result.output);
+          expect(result.output, contains('background'));
+          expect((await StateFile.read())!['background'], isFalse);
+        },
+      );
+
+      // The stop half used to be the first thing a restart did, so a flag the
+      // start half refuses would have left no app at all.
+      for (final String flag in <String>['--headless', '--background']) {
+        test('a refused $flag leaves the running app alone', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+
+          final result = await restart(<String>[flag]);
+
+          expect(result.code, 1);
+          expect(result.output, contains(flag));
+          expect(stops, 0);
+          expect(spawned, isEmpty);
+          expect((await StateFile.read())!['pid'], 12345);
+        });
+      }
+
+      group('start slots', () {
+        late Duration defaultWait;
+
+        setUp(() {
+          defaultWait = StartCommand.queueWait;
+          StartCommand.queueWait = const Duration(minutes: 1);
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_START_SLOTS': '1',
+          };
+        });
+
+        tearDown(() => StartCommand.queueWait = defaultWait);
+
+        Future<bool> slotIsFree() async {
+          final StartLock? slot = await StartLock.tryAcquireSlot(1);
+          await slot?.release();
+          return slot != null;
+        }
+
+        test('a restart does not wait on the slot it holds itself', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+          bool? freeDuringStart;
+          StartCommand.cdpVmServiceScraper = (_) async {
+            freeDuringStart = await slotIsFree();
+            return 'ws://127.0.0.1:8181/abc/ws';
+          };
+
+          final result = await restart(<String>[]);
+
+          expect(result.code, 0, reason: result.output);
+          expect(result.output, isNot(contains('slot')));
+          expect(freeDuringStart, isFalse);
+          expect(await slotIsFree(), isTrue);
+        });
+
+        test('a queued dowel_restart leaves the old session running', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+          final StartLock? held = await StartLock.tryAcquireSlot(1);
+          addTearDown(held!.release);
+          final controller = StreamChannelController<String>(sync: true);
+          final server = McpServer.test(
+            channel: controller.local,
+            registry: DowelRegistry()
+              ..registerAll(<DowelCommand>[
+                RestartCommand(),
+              ], providerName: 'dowel'),
+            filter: McpFilterConfig.empty(),
+            vmClientFactory: VmServiceClient.new,
+            stateReader: () async => null,
+          );
+          addTearDown(server.shutdown);
+          final info = Implementation(name: 'restart_test', version: '1.0.0');
+          final client = MCPClient(info);
+          addTearDown(client.shutdown);
+          final connection = client.connectServer(controller.foreign);
+          await connection.initialize(
+            InitializeRequest(
+              protocolVersion: ProtocolVersion.latestSupported,
+              capabilities: ClientCapabilities(),
+              clientInfo: info,
+            ),
+          );
+          connection.notifyInitialized();
+
+          final result = await connection.callTool(
+            CallToolRequest(name: 'dowel_restart', arguments: const {}),
+          );
+
+          final String text = (result.content.single as TextContent).text;
+          expect(text, contains('exit 75'));
+          expect(text, contains('queued'));
+          expect(text, contains('Nothing was stopped'));
+          expect(stops, 0);
+          expect(spawned, isEmpty);
+          expect((await StateFile.read())!['pid'], 12345);
+        });
+
+        test('a wait that runs out is waited once, not again by the start '
+            'half', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+          StartCommand.queueWait = const Duration(milliseconds: 200);
+          final StartLock? held = await StartLock.tryAcquireSlot(1);
+          addTearDown(held!.release);
+
+          final result = await restart(<String>[]);
+
+          expect(result.code, 0, reason: result.output);
+          expect('without a slot'.allMatches(result.output), hasLength(1));
+        });
+
+        test('carries the session that runs when its turn comes', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+          final StartLock? held = await StartLock.tryAcquireSlot(1);
+
+          final restarting = restart(<String>[]);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          expect(stops, 0);
+          await _writeFakeState(tempHome, cdpPort: 9333);
+          await held!.release();
+          final result = await restarting;
+
+          expect(result.code, 0, reason: result.output);
+          expect((await StateFile.read())!['cdpPort'], 9333);
+        });
+
+        test('keeps the settings of an app stopped while it waited', () async {
+          await _writeFakeState(tempHome, cdpPort: null, device: 'macos');
+          final StartLock? held = await StartLock.tryAcquireSlot(1);
+
+          final restarting = restart(<String>[]);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          File('${tempHome.path}/.dowel/state.json').deleteSync();
+          await held!.release();
+          final result = await restarting;
+
+          expect(result.code, 0, reason: result.output);
+          expect((await StateFile.read())!['device'], 'macos');
+        });
+
+        test('a bad DOWEL_START_SLOTS stops nothing', () async {
+          await _writeFakeState(tempHome, cdpPort: null);
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_START_SLOTS': 'many',
+          };
+
+          final result = await restart(<String>[]);
+
+          expect(result.code, 1);
+          expect(result.output, contains('DOWEL_START_SLOTS'));
+          expect(result.output, contains('Nothing was stopped'));
+          expect(stops, 0);
+          expect((await StateFile.read())!['pid'], 12345);
+        });
+
+        test('gives the slot back when the stop is refused and when the start '
+            'throws', () async {
+          final Directory sibling = Directory.systemTemp.createTempSync(
+            'dowel_restart_slot_',
+          );
+          addTearDown(() => sibling.deleteSync(recursive: true));
+          await StateFile.write(<String, dynamic>{
+            'pid': 4242,
+            'projectRoot': sibling.path,
+          });
+          expect((await restart(<String>[])).code, 1);
+          expect(await slotIsFree(), isTrue, reason: 'after a refused stop');
+
+          await StateFile.write(<String, dynamic>{
+            'pid': 4242,
+            'projectRoot': Directory.current.path,
+          });
+          StartCommand.cdpFifoMaker = (_) async => throw StateError('no FIFO');
+          await expectLater(restart(<String>[]), throwsA(isA<StateError>()));
+          expect(await slotIsFree(), isTrue, reason: 'after a throw');
+        });
       });
     });
 
@@ -780,6 +1114,9 @@ Future<void> _writeFakeState(
   Directory tempHome, {
   required int? cdpPort,
   String profile = 'debug',
+  String device = 'chrome',
+  bool? headless,
+  bool? background,
   List<String>? flutterArgs,
 }) async {
   final dowelDir = Directory('${tempHome.path}/.dowel');
@@ -799,10 +1136,12 @@ Future<void> _writeFakeState(
       // belongs to somebody else, so a fake root here would exercise the
       // refusal path rather than the carry-over these cases are about.
       'projectRoot': Directory.current.path,
-      'device': 'chrome',
+      'device': device,
       'chromePid': null,
       'tmpProfileDir': null,
       'cdpPort': cdpPort,
+      'headless': ?headless,
+      'background': ?background,
       'flutterArgs': ?flutterArgs,
     }),
   );

@@ -3,6 +3,7 @@ import 'package:args/args.dart';
 import '../console/dowel_command.dart';
 import '../console/dowel_context.dart';
 import '../console/command_boot.dart';
+import '../state/start_lock.dart';
 import '../state/state_file.dart';
 import 'start_command.dart';
 import 'stop_command.dart';
@@ -13,9 +14,10 @@ import 'stop_command.dart';
 /// `StopCommand` deletes the session state, so everything the app was
 /// started with would be lost before `StartCommand` runs. `RestartCommand`
 /// reads the prior state first and carries the CDP port, the web port, the
-/// VM Service port, the device, the extra flutter arguments and the profile
-/// build mode across. An explicit flag on the restart
-/// invocation always wins over the carried value.
+/// VM Service port, the device, the extra flutter arguments, the profile
+/// build mode and the headless and background modes across. An explicit flag
+/// on the restart invocation always wins over the carried value, and a
+/// carried value wins over `DOWEL_HEADLESS` and `DOWEL_BACKGROUND`.
 ///
 /// Only the CDP port used to survive, and the other three mattered as much:
 /// a restart relaunched on web port 3100, which a sibling worktree usually
@@ -23,6 +25,9 @@ import 'stop_command.dart';
 /// `Address already in use` while naming a port the caller never typed. A
 /// restart onto the default web-server device is quieter and worse: nothing
 /// renders, and every screenshot after it comes back byte-identical.
+///
+/// With `DOWEL_START_SLOTS` it queues for its start slot while the app still
+/// runs, so a restart that has to be asked again costs nothing.
 final class RestartCommand extends DowelCommand {
   @override
   String get name => 'restart';
@@ -41,6 +46,8 @@ final class RestartCommand extends DowelCommand {
     'webPort',
     'vmServicePort',
     'device',
+    'headless',
+    'background',
     // Whatever the session was started with beyond this command's own flags.
     // A restart that dropped them relaunched the app in a different build
     // configuration from the one that was running, which is the failure this
@@ -117,6 +124,22 @@ final class RestartCommand extends DowelCommand {
           'build mode; a restart between two measurements that came back as a '
           'debug build would measure a different app from the first run.',
     );
+    parser.addFlag(
+      'headless',
+      defaultsTo: null,
+      negatable: true,
+      help:
+          'Run the pre-launched Chrome without a window. Needs a CDP port, '
+          'given here or kept. Omit to keep the previous session\'s mode.',
+    );
+    parser.addFlag(
+      'background',
+      defaultsTo: null,
+      negatable: true,
+      help:
+          'Keep a macOS app from coming to the front when flutter run '
+          'attaches to it. Omit to keep the previous session\'s mode.',
+    );
     parser.addMultiOption(
       'flutter-arg',
       // See `StartCommand.configure` for why the comma split is off.
@@ -130,11 +153,58 @@ final class RestartCommand extends DowelCommand {
 
   @override
   Future<int> handle(DowelContext ctx) async {
-    // 1. Read the prior state BEFORE stop deletes it, so every setting the
-    //    session was started with can be carried over rather than silently
-    //    reverting to a default.
-    final priorState = await StateFile.read();
-    final Map<String, Object?> carried = sessionOverridesFrom(priorState);
+    // 1. Refuse what the start half would refuse while the app still runs.
+    final Map<String, dynamic>? priorState = await StateFile.read();
+    final String? refused =
+        _modeRefusal(ctx, sessionOverridesFrom(priorState)) ??
+        StartCommand.slotsRefusal();
+    if (refused != null) {
+      ctx.output.error('$refused Nothing was stopped.');
+      return 1;
+    }
+
+    // 2. Queue while the app still runs, for both halves at once.
+    final StartTurn? turn = await StartCommand.takeTurn(
+      ctx,
+      untouched: 'Nothing was stopped.',
+    );
+    if (turn == null) return DowelCommand.exitTryAgain;
+    try {
+      return await _stopAndStart(ctx, priorState, turn);
+    } finally {
+      await turn.slot?.release();
+    }
+  }
+
+  static String? _modeRefusal(DowelContext ctx, Map<String, Object?> carried) =>
+      StartCommand.modeRefusal(
+        ctx.input,
+        device:
+            (ctx.input.option('device') as String?) ??
+            carried['device'] as String? ??
+            'chrome',
+        hasCdpPort:
+            ctx.input.option('cdp-port') != null || carried['cdpPort'] != null,
+      );
+
+  Future<int> _stopAndStart(
+    DowelContext ctx,
+    Map<String, dynamic>? queuedState,
+    StartTurn turn,
+  ) async {
+    // 1. Read the state BEFORE stop deletes it, so every setting the session
+    //    was started with can be carried over rather than silently reverting
+    //    to a default. Read again after the queue, because another command
+    //    may have replaced the session meanwhile; one that was stopped keeps
+    //    the settings it had.
+    final Map<String, Object?> carried = sessionOverridesFrom(
+      await StateFile.read() ?? queuedState,
+    );
+    final String? refusedMode = _modeRefusal(ctx, carried);
+    if (refusedMode != null) {
+      ctx.output.error('$refusedMode Nothing was stopped.');
+      return 1;
+    }
 
     // 2. Stop the running app (deletes the session state). A non-zero exit
     //    is a REFUSAL, not noise: `stop` returns 1 when the recorded session
@@ -154,11 +224,14 @@ final class RestartCommand extends DowelCommand {
       vmServicePort: carried['vmServicePort'] as int?,
       device: carried['device'] as String?,
       profileStatic: carried['profileStatic'] as bool?,
+      headless: carried['headless'] as bool?,
+      background: carried['background'] as bool?,
       // Through `List<String>.from` rather than a cast: the value came back
       // out of JSON, so it is a `List<dynamic>` whatever was written into it.
       flutterArgs: carried['flutterArgs'] == null
           ? null
           : List<String>.from(carried['flutterArgs']! as List<Object?>),
+      turn: turn,
     );
   }
 }

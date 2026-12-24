@@ -82,6 +82,15 @@ use `dowel_hot_restart`, `dowel_restart` or `dowel_stop`. It exits `75` while th
 follow `dowel_status`. A session whose app is gone is cleared first, and another project's app never
 blocks the call.
 
+With `reuse: true` a live app that still is what the call would build gets a hot restart, and the
+success lines end with `reused`. When a setting, a pubspec file, a native source or a define file
+differs, or the app is a profile build, the call exits `1`, says why and leaves the app alone: run
+`dowel_restart`. See [Reusing a running app](../commands/start.md#reuse).
+
+With `DOWEL_START_SLOTS=N` in the server's environment, at most N starts run at once. When no slot is
+free, the call exits `75` at once, says that the start is queued and starts nothing: make the same call
+again. The CLI waits instead, see [Queueing starts](../commands/start.md#start-slots).
+
 | Parameter | Type | Default | Description |
 |:---|:---|:---|:---|
 | `device` | string | `chrome` | Flutter device id. Common values: `chrome` (web), `macos` (desktop), `<adb-serial>` (Android), or any id from `flutter devices`. |
@@ -90,6 +99,9 @@ blocks the call.
 | `dds` | boolean | `false` | Enable the Dart Development Service (DDS) proxy. Set `true` when a tool requires DDS-only features. |
 | `profile-static` | boolean | `false` | Run a device (Android, iOS, desktop) with `flutter run --profile`: release-like performance, no hot reload. On `chrome` it only tags the session, because a web profile build has no VM Service. |
 | `cdp-port` | string | (none) | Chrome DevTools Protocol port (numeric string). Pre-launches Chrome with `--remote-debugging-port=N` and runs Flutter on `-d web-server`; needed by the plugin tools that resize or emulate a device. Omit for a plain start. |
+| `headless` | boolean | `false` | Run the pre-launched Chrome without a window. Needs `cdp-port`; refused without it. The page is 1440 by 757 px. Omitted, it is `true` when the server's environment has `DOWEL_HEADLESS=1`. Carried across a restart. |
+| `background` | boolean | `false` | Keep a macOS app from coming to the front when Flutter attaches to it. Needs `device: "macos"` on a macOS host; refused otherwise. Omitted, it is `true` when the server's environment has `DOWEL_BACKGROUND=1`. Carried across a restart. |
+| `reuse` | boolean | `false` | Hot restart this project's running app instead of refusing, when it still is what this call would build. Without a running app it is a plain start. |
 | `timeout` | string | `90` | Seconds to wait for the VM Service URI (numeric string). Raise it for a cold native build. |
 | `flutter-arg` | array of strings | (none) | Extra arguments forwarded verbatim to `flutter run`, one per item (for example `["--dart-define=KEY=VALUE", "--flavor=dev"]`). Forwarded last, so a repeated flag overrides the default this tool chose. Carried across a restart. |
 
@@ -140,12 +152,16 @@ Maps to dowel command: `restart`
 
 Stops the running Flutter app and starts it again (stop plus start, not a hot restart). The
 relaunch carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg`
-values and profile build mode across. The Dart process is new, so all in-memory state is lost.
+values, profile build mode and headless and background modes across. The Dart process is new, so all
+in-memory state is lost.
 For the `R` keypress, use [dowel_hot_restart](#dowel_hot_restart).
 
 Every parameter is optional; an omitted one keeps the value of the prior `dowel_start`, so a
 restart can change one setting and keep the rest. The MCP server reconnects to the new app on the
 next call that needs the VM Service.
+
+A restart needs a start slot as well when `DOWEL_START_SLOTS` is set. It takes the slot before it
+stops the app, so a call that exits `75` as queued leaves the old app running.
 
 | Parameter | Type | Description |
 |:---|:---|:---|
@@ -154,6 +170,8 @@ next call that needs the VM Service.
 | `vm-service-port` | string | Requested host VM Service port (numeric string); the port in `vmServiceUri` is the one to connect to. Omit to keep the prior request. |
 | `cdp-port` | string | Chrome DevTools Protocol port (numeric string). Omit to keep the prior port. |
 | `profile-static` | boolean | Profile build on a device. Omit to keep the prior build mode; `false` forces a debug build. |
+| `headless` | boolean | Chrome without a window. Needs a CDP port, given or kept; `true` without one is refused and the app keeps running. Omit to keep the prior mode; `false` brings the window back. |
+| `background` | boolean | Keep a macOS app from coming to the front when Flutter attaches to it. `true` on another device is refused and the app keeps running. Omit to keep the prior mode; `false` turns it off. |
 | `flutter-arg` | array of strings | Extra arguments forwarded verbatim to `flutter run`. Omit to keep the prior session's arguments; passing any replaces the whole carried set, and `[]` clears it. |
 
 ### dowel_reload

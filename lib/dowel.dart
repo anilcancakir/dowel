@@ -67,6 +67,7 @@ export 'src/commands/start_command.dart'
         CdpChromeProber,
         CdpFifoMaker,
         CdpKillPid,
+        CdpPageActivator,
         CdpPortProbe,
         CdpProcessRunner,
         CdpProcessStarter,

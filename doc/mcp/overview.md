@@ -123,7 +123,7 @@ app's VM Service WebSocket URI. If the file is absent or lacks a `vmServiceUri` 
 stays online and registers all tools, but VM Service dispatch calls return an actionable error until
 the app is started.
 
-The state file holds one record per project: starting a second app in the same project overwrites the previous record, while another project gets a session of its own. It lives under your home
+The state file holds one record per project: a second start in the same project is refused while its app runs, and another project gets a session of its own. It lives under your home
 directory, outside the project, so it is never committed to version control.
 
 Fields (from `lib/src/state/state_file.dart`):
