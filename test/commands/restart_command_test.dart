@@ -102,14 +102,19 @@ void main() {
       );
     });
 
-    test('sessionOverridesFrom carries headless and background, false '
+    test('sessionOverridesFrom carries headless, background and sound, false '
         'included', () {
       expect(
         RestartCommand.sessionOverridesFrom(<String, dynamic>{
           'headless': false,
           'background': true,
+          'sound': false,
         }),
-        equals(<String, Object?>{'headless': false, 'background': true}),
+        equals(<String, Object?>{
+          'headless': false,
+          'background': true,
+          'sound': false,
+        }),
       );
     });
 
@@ -163,7 +168,6 @@ void main() {
           );
       StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpTmpProfileDirRoot = null;
       StartCommand.cdpFifoMaker = null;
@@ -212,7 +216,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -280,7 +283,6 @@ void main() {
             };
 
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -440,8 +442,6 @@ void main() {
                   : _FakeFlutterProcess(holderPid: 30, flutterPid: 31);
             };
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
-        StartCommand.cdpPageActivator = (port) async {};
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
@@ -453,7 +453,6 @@ void main() {
       tearDown(() {
         StartCommand.startIsMacOs = Platform.isMacOS;
         StartCommand.startEnvironment = Platform.environment;
-        StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
       });
 
       /// Restarts with [args] through the real parser.
@@ -473,7 +472,7 @@ void main() {
         final result = await restart(<String>[]);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, contains('--headless=new'));
+        expect(spawned.last, contains('--headless=new'));
         expect((await StateFile.read())!['headless'], isTrue);
       });
 
@@ -484,7 +483,8 @@ void main() {
         final result = await restart(<String>[]);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, isNot(contains('--headless=new')));
+        expect(spawned.last.first, '/fake/chrome');
+        expect(spawned.last, isNot(contains('--headless=new')));
       });
 
       test('--no-headless beats a recorded true', () async {
@@ -493,7 +493,8 @@ void main() {
         final result = await restart(<String>['--no-headless']);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, isNot(contains('--headless=new')));
+        expect(spawned.last.first, '/fake/chrome');
+        expect(spawned.last, isNot(contains('--headless=new')));
         expect((await StateFile.read())!['headless'], isFalse);
       });
 
@@ -503,8 +504,22 @@ void main() {
         final result = await restart(<String>['--headless']);
 
         expect(result.code, 0, reason: result.output);
-        expect(spawned.first, contains('--headless=new'));
+        expect(spawned.last, contains('--headless=new'));
       });
+
+      test(
+        'a device the carried CDP port cannot serve stops nothing',
+        () async {
+          await _writeFakeState(tempHome, cdpPort: 9333);
+
+          final result = await restart(<String>['--device=macos']);
+
+          expect(result.code, 1);
+          expect(result.output, contains('--cdp-port requires'));
+          expect(result.output, contains('Nothing was stopped'));
+          expect((await StateFile.read())!['pid'], 12345);
+        },
+      );
 
       test('a background session comes back in the background', () async {
         await _writeFakeState(
@@ -538,6 +553,38 @@ void main() {
           expect((await StateFile.read())!['background'], isFalse);
         },
       );
+
+      for (final (String label, bool? recorded, List<String> args, bool sound)
+          in <(String, bool?, List<String>, bool)>[
+            ('a session with sound comes back with it', true, <String>[], true),
+            ('a recorded false beats DOWEL_SOUND=1', false, <String>[], false),
+            (
+              '--sound beats a recorded false',
+              false,
+              <String>['--sound'],
+              true,
+            ),
+            (
+              '--no-sound beats a recorded true',
+              true,
+              <String>['--no-sound'],
+              false,
+            ),
+            // Nothing to carry from an older dowel, so the variable decides.
+            ('without a record DOWEL_SOUND=1 counts', null, <String>[], true),
+          ]) {
+        test(label, () async {
+          StartCommand.startEnvironment = <String, String>{'DOWEL_SOUND': '1'};
+          await _writeFakeState(tempHome, cdpPort: 9333, sound: recorded);
+
+          final result = await restart(args);
+
+          expect(result.code, 0, reason: result.output);
+          expect(spawned.last.first, '/fake/chrome');
+          expect(spawned.last.contains('--disable-audio-output'), isNot(sound));
+          expect((await StateFile.read())!['sound'], sound);
+        });
+      }
 
       // The stop half used to be the first thing a restart did, so a flag the
       // start half refuses would have left no app at all.
@@ -910,7 +957,6 @@ void main() {
           );
       StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpTmpProfileDirRoot = null;
       StartCommand.cdpFifoMaker = null;
@@ -997,7 +1043,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -1062,7 +1107,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -1117,6 +1161,7 @@ Future<void> _writeFakeState(
   String device = 'chrome',
   bool? headless,
   bool? background,
+  bool? sound,
   List<String>? flutterArgs,
 }) async {
   final dowelDir = Directory('${tempHome.path}/.dowel');
@@ -1142,6 +1187,7 @@ Future<void> _writeFakeState(
       'cdpPort': cdpPort,
       'headless': ?headless,
       'background': ?background,
+      'sound': ?sound,
       'flutterArgs': ?flutterArgs,
     }),
   );

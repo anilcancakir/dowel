@@ -694,7 +694,8 @@ final class McpServer extends MCPServer with ToolsSupport {
             'Usage:\n'
             '- Every parameter is optional; an omitted one keeps the value '
             'of the prior `dowel_start` (device, ports, CDP port, build mode, '
-            'headless and background modes, extra flutter arguments).\n'
+            'headless and background modes, sound, extra flutter '
+            'arguments).\n'
             '- Pass a parameter only to change that one setting.\n'
             '- Exit 75 with "queued": as many starts are running as '
             '`DOWEL_START_SLOTS` allows. Nothing was stopped; make the same '
@@ -866,15 +867,15 @@ final class McpServer extends MCPServer with ToolsSupport {
               'type': 'string',
               'description':
                   'Chrome DevTools Protocol port as a numeric '
-                  'string. When set, pre-launches Chrome with '
-                  '`--remote-debugging-port=N` and runs flutter with '
-                  '`-d web-server`. Required for `tapir_resize` and '
+                  'string. When set, runs flutter with `-d web-server` and '
+                  'launches Chrome on the served app with '
+                  '`--remote-debugging-port=N`. Required for `tapir_resize` and '
                   '`tapir_device`. Omit for a plain start.',
             },
             'headless': <String, dynamic>{
               'type': 'boolean',
               'description':
-                  'Run the pre-launched Chrome without a window. Needs '
+                  'Run the Chrome of the CDP port without a window. Needs '
                   '`cdp-port`; refused without it. The page is 1440 by 757 '
                   'px. Omitted, it follows `DOWEL_HEADLESS=1` in the '
                   'server\'s environment, else `false`. Carried across a '
@@ -888,6 +889,17 @@ final class McpServer extends MCPServer with ToolsSupport {
                   'host; refused otherwise. Omitted, it follows '
                   '`DOWEL_BACKGROUND=1` in the server\'s environment, else '
                   '`false`. Carried across a restart.',
+            },
+            'sound': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Let the app be heard. Set `true` only when the task needs '
+                  'sound: without it Chrome (`cdp-port`, or `device: '
+                  '"chrome"`) has no audio output and `flutter run` gets '
+                  '`DOWEL_MUTED=1`, which tapir reads to mute a macOS app. An '
+                  'iOS simulator and an Android emulator stay audible. '
+                  'Omitted, it follows `DOWEL_SOUND=1` in the server\'s '
+                  'environment, else `false`. Carried across a restart.',
             },
             'reuse': <String, dynamic>{
               'type': 'boolean',
@@ -967,6 +979,12 @@ final class McpServer extends MCPServer with ToolsSupport {
                   'Keep a macOS app from coming to the front when flutter '
                   'run attaches to it. Omit to keep the prior session\'s '
                   'mode; `false` turns it off.',
+            },
+            'sound': <String, dynamic>{
+              'type': 'boolean',
+              'description':
+                  'Let the app be heard. Omit to keep the prior session\'s '
+                  'setting; `false` mutes it.',
             },
             'flutter-arg': <String, dynamic>{
               'type': 'array',

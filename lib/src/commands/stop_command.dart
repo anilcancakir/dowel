@@ -286,9 +286,9 @@ final class StopCommand extends DowelCommand {
     }
   }
 
-  /// True when [device] can be an Android serial: not a web or desktop target
-  /// and not an iOS device or simulator id (`<8 hex>-<16 hex>` UDID, a legacy
-  /// 40-hex UDID, or a UUID).
+  /// True when [device] can be an Android serial: not a web or desktop target,
+  /// not Flutter's windowless `flutter-tester`, and not an iOS device or
+  /// simulator id (`<8 hex>-<16 hex>` UDID, a legacy 40-hex UDID, or a UUID).
   ///
   /// Serials of physical devices have no fixed shape, so the test is by
   /// exclusion; the `applicationId` lookup that follows is what confirms the
@@ -297,9 +297,8 @@ final class StopCommand extends DowelCommand {
   /// `adb force-stop ... exited 1` warning, and `stop` still succeeds.
   @visibleForTesting
   static bool isAndroidSerial(String device) {
-    const desktop = <String>{'macos', 'linux', 'windows'};
-    if (StartCommand.browserDevices.contains(device) ||
-        desktop.contains(device)) {
+    const host = <String>{'macos', 'linux', 'windows', 'flutter-tester'};
+    if (StartCommand.browserDevices.contains(device) || host.contains(device)) {
       return false;
     }
     return !_iosDeviceId.hasMatch(device);
@@ -416,10 +415,11 @@ final class StopCommand extends DowelCommand {
     // 2. Best-effort delete of the tmp profile dir. Missing directories and
     //    permission errors are non-fatal. The dir is named after the CDP
     //    port, so a port that is still bound can mean another session's Chrome
-    //    runs on it.
-    if (tmpProfileDir != null &&
-        tmpProfileDir.isNotEmpty &&
-        result.boundPorts.isEmpty) {
+    //    runs on it. The reaper does not look at the port of a reused pid.
+    final bool portHeld =
+        result.boundPorts.isNotEmpty ||
+        (result.pidReused && cdpPort != null && !await stopPortProbe(cdpPort));
+    if (tmpProfileDir != null && tmpProfileDir.isNotEmpty && !portHeld) {
       try {
         final dir = Directory(tmpProfileDir);
         if (dir.existsSync()) {

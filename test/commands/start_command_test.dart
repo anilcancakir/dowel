@@ -316,7 +316,6 @@ void main() {
           );
       StartCommand.cdpChromeBinaryResolver = StartCommand.defaultChromeBinary;
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpTmpProfileDirRoot = null;
       StartCommand.cdpFifoMaker = null;
@@ -514,53 +513,6 @@ void main() {
       },
     );
 
-    test('returns 1 + kills Chrome when CDP debug port probe fails', () async {
-      StartCommand.cdpProcessRunner = _fakeProcessRunner(
-        flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
-      );
-      StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
-      // All ports free so the pre-launch probes pass; the failure is in the
-      // post-launch Chrome probe.
-      StartCommand.cdpPortProbe = (_) async => true;
-      var killedPid = 0;
-      final chrome = _SpyProcess(pid: 4242, onKill: (sig) => killedPid = 4242);
-      StartCommand.cdpProcessStarter =
-          (
-            String exec,
-            List<String> args, {
-            String? workingDirectory,
-            ProcessStartMode? mode,
-          }) async {
-            return chrome;
-          };
-      StartCommand.cdpChromeProber = (port, timeout) async {
-        throw StateError('debug port unreachable');
-      };
-
-      final command = StartCommand();
-      final output = BufferedOutput();
-      final ctx = DowelContext.bare(
-        MapInput(<String, dynamic>{
-          'device': 'chrome',
-          'port': '3100',
-          'dds': false,
-          'profile-static': false,
-          'cdp-port': '9223',
-        }),
-        output,
-      );
-
-      final code = await command.handle(ctx);
-
-      expect(code, 1);
-      expect(output.content, contains('Chrome failed to open debug port 9223'));
-      expect(
-        killedPid,
-        4242,
-        reason: 'Chrome process must be killed when probe fails',
-      );
-    });
-
     test('happy path: spawns Chrome with correct args + flutter web-server '
         '+ writes state.json with chromePid + cdpPort + tmpProfileDir', () async {
       StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
@@ -595,11 +547,6 @@ void main() {
         // Probe succeeds (void return).
       };
 
-      final navigateCalls = <Map<String, dynamic>>[];
-      StartCommand.cdpChromeNavigator = (port, url) async {
-        navigateCalls.add(<String, dynamic>{'port': port, 'url': url});
-      };
-
       // Skip the real VM Service URI scrape (would require log file flow).
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
@@ -631,7 +578,9 @@ void main() {
       expect(chromeArgs, contains('--remote-debugging-port=9223'));
       expect(chromeArgs, contains('--remote-allow-origins=*'));
       expect(chromeArgs.any((a) => a.startsWith('--user-data-dir=')), isTrue);
-      expect(chromeArgs, contains('about:blank'));
+      expect(chromeArgs.last, 'http://localhost:3100/');
+      expect(chromeArgs, isNot(contains('about:blank')));
+      expect(chromeArgs, contains('--no-first-run'));
       // Chrome honours only the last --disable-features, so there must be
       // exactly one and it must carry the code-sign clone switch.
       final disabledFeatures = chromeArgs
@@ -664,11 +613,7 @@ void main() {
       expect(state['vmServiceUri'], 'ws://127.0.0.1:8181/abc/ws');
       expect(state['vmServicePort'], 8181);
       expect(state['reportReady'], isTrue);
-
-      // 4. Page.navigate was sent.
-      expect(navigateCalls, hasLength(1));
-      expect(navigateCalls.first['port'], 9223);
-      expect(navigateCalls.first['url'], 'http://localhost:3100/');
+      expect(state.containsKey('starterPid'), isFalse);
     });
 
     test(
@@ -696,7 +641,6 @@ void main() {
             };
 
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8282/abc/ws';
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -751,7 +695,6 @@ void main() {
               return _FakeFlutterProcess(holderPid: 200, flutterPid: 300);
             };
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpVmServiceScraper = (_) async => scrapedUri;
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
         StartCommand.cdpFifoMaker = (path) async {
@@ -843,7 +786,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -869,8 +811,9 @@ void main() {
       expect(code, 0, reason: output.content);
     });
 
-    test('Page.navigate fires AFTER web-server ready + BEFORE vmServiceUri scrape '
+    test('Chrome starts AFTER web-server ready + BEFORE vmServiceUri scrape '
         '(ordering invariant)', () async {
+      final timeline = <String>[];
       StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
       StartCommand.cdpProcessRunner = _fakeProcessRunner(
         flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
@@ -886,26 +829,24 @@ void main() {
             ProcessStartMode? mode,
           }) async {
             if (exec == '/fake/chrome') {
+              timeline.add('chrome ${args.last}');
               return _SpyProcess(pid: 9000);
             }
             return _FakeFlutterProcess(holderPid: 102, flutterPid: 203);
           };
 
-      StartCommand.cdpChromeProber = (port, timeout) async {};
+      StartCommand.cdpChromeProber = (port, timeout) async {
+        timeline.add('probe');
+      };
 
-      // Drive a deterministic ordering: readyWaiter blocks until released,
-      // navigate fires next, then scrape begins. Asserts the post-fix flow:
-      // ready -> navigate -> scrape (NOT scrape -> navigate, which would
-      // deadlock under DWDS because the URI emits only after Chrome connects).
-      final timeline = <String>[];
+      // A Chrome opened before the server answers would sit on an error page
+      // for the whole build; a scrape before Chrome would deadlock, because
+      // DWDS announces the URI only after a browser connects.
       final readyCompleter = Completer<void>();
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {
         timeline.add('ready:start');
         await readyCompleter.future;
         timeline.add('ready:done');
-      };
-      StartCommand.cdpChromeNavigator = (port, url) async {
-        timeline.add('navigate');
       };
       StartCommand.cdpVmServiceScraper = (_) async {
         timeline.add('scrape:start');
@@ -929,10 +870,10 @@ void main() {
       );
 
       final handleFuture = command.handle(ctx);
-      // Yield event loop to let ready:start log; navigate must not have fired.
+      // Yield event loop to let ready:start log; Chrome must not have started.
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(timeline, ['ready:start']);
-      // Release the ready gate; navigate then scrape should follow in order.
+      // Release the ready gate; Chrome then scrape should follow in order.
       readyCompleter.complete();
       final code = await handleFuture;
 
@@ -940,13 +881,14 @@ void main() {
       expect(timeline, [
         'ready:start',
         'ready:done',
-        'navigate',
+        'chrome http://localhost:3100/',
+        'probe',
         'scrape:start',
       ]);
     });
 
-    test('navigate throws after launch: returns 1, reaps Chrome + flutter pids '
-        '+ deletes FIFO + tmp profile dir', () async {
+    test('Chrome that never opens its debug port: returns 1, reaps Chrome + '
+        'flutter pids + deletes FIFO + tmp profile dir + session', () async {
       StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
       StartCommand.cdpProcessRunner = _fakeProcessRunner(
         flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
@@ -963,6 +905,8 @@ void main() {
             ProcessStartMode? mode,
           }) async {
             if (exec == '/fake/chrome') {
+              Directory('${tempProfileRoot.path}/dowel-chrome-9223')
+                  .createSync();
               return _SpyProcess(pid: 7777);
             }
             flutterHandle = _FakeFlutterProcess(
@@ -972,15 +916,12 @@ void main() {
             return flutterHandle!;
           };
 
-      StartCommand.cdpChromeProber = (port, timeout) async {};
+      StartCommand.cdpChromeProber = (port, timeout) async {
+        throw StateError('debug port unreachable');
+      };
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
       StartCommand.cdpFifoMaker = (path) async {
         File(path).writeAsStringSync('');
-      };
-
-      // The navigate step throws AFTER both children launched and PIDs scraped.
-      StartCommand.cdpChromeNavigator = (port, url) async {
-        throw StateError('Page.navigate failed');
       };
 
       final killedPids = <int>[];
@@ -1004,14 +945,9 @@ void main() {
 
       final code = await command.handle(ctx);
 
-      expect(code, 1, reason: 'navigate failure must exit 1');
-      expect(
-        output.content,
-        contains('Page.navigate failed'),
-        reason:
-            'surfaced error must be the original throw, not a cleanup '
-            'error',
-      );
+      expect(code, 1);
+      expect(output.content, contains('Chrome failed to open debug port 9223'));
+      expect(await StateFile.read(), isNull);
       expect(
         killedPids,
         containsAll(<int>[100, 200, 7777]),
@@ -1069,8 +1005,8 @@ void main() {
       StartCommand.cdpFifoMaker = (path) async {
         File(path).writeAsStringSync('');
       };
-      StartCommand.cdpChromeNavigator = (port, url) async {
-        throw StateError('Page.navigate failed');
+      StartCommand.cdpVmServiceScraper = (_) async {
+        throw StateError('scrape failed');
       };
       final killedPids = <int>[];
       StartCommand.cdpKillPid = (pid, [signal = ProcessSignal.sigterm]) {
@@ -1093,7 +1029,7 @@ void main() {
       );
 
       expect(code, 1);
-      expect(output.content, contains('Page.navigate failed'));
+      expect(output.content, contains('scrape failed'));
       expect(killedPids, containsAll(<int>[100, 200, 7777]));
       expect(
         File('${tempHome.path}/.dowel/flutter-dev.fifo').existsSync(),
@@ -1127,12 +1063,11 @@ void main() {
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpFifoMaker = (path) async {
         File(path).writeAsStringSync('');
       };
 
-      // The VM Service URI scrape throws AFTER navigate succeeded.
+      // The VM Service URI scrape throws AFTER Chrome came up.
       StartCommand.cdpVmServiceScraper = (_) async {
         throw StateError('VM Service scrape timed out');
       };
@@ -1182,8 +1117,8 @@ void main() {
       );
     });
 
-    test('FIFO setup throws after Chrome launch: returns 1, reaps Chrome + '
-        'tmp profile dir', () async {
+    test('FIFO setup throws: returns 1, spawns nothing and signals '
+        'nothing', () async {
       StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
       StartCommand.cdpProcessRunner = _fakeProcessRunner(
         flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
@@ -1191,7 +1126,7 @@ void main() {
       StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
       StartCommand.cdpPortProbe = (_) async => true;
 
-      var flutterSpawned = false;
+      final spawned = <String>[];
       final killedPids = <int>[];
       StartCommand.cdpKillPid = (pid, [signal = ProcessSignal.sigterm]) {
         killedPids.add(pid);
@@ -1204,15 +1139,11 @@ void main() {
             String? workingDirectory,
             ProcessStartMode? mode,
           }) async {
-            if (exec == '/fake/chrome') {
-              return _SpyProcess(pid: 5151);
-            }
-            flutterSpawned = true;
+            spawned.add(exec);
             return _FakeFlutterProcess(holderPid: 500, flutterPid: 600);
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      // FIFO creation throws AFTER Chrome launched but BEFORE flutter spawn.
       StartCommand.cdpFifoMaker = (path) async {
         throw StateError('mkfifo failed');
       };
@@ -1238,23 +1169,8 @@ void main() {
         contains('mkfifo failed'),
         reason: 'surfaced error must be the original throw',
       );
-      expect(
-        killedPids,
-        contains(5151),
-        reason:
-            'Chrome must be reaped even when the failure precedes the '
-            'flutter spawn',
-      );
-      expect(
-        flutterSpawned,
-        isFalse,
-        reason: 'flutter must not have been spawned (FIFO setup threw first)',
-      );
-      expect(
-        Directory('${tempProfileRoot.path}/dowel-chrome-9223').existsSync(),
-        isFalse,
-        reason: 'tmp profile dir must be removed on failure',
-      );
+      expect(spawned, isEmpty);
+      expect(killedPids, isEmpty);
     });
 
     test('--timeout configure declares option with default 90', () {
@@ -1372,7 +1288,6 @@ void main() {
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpFifoMaker = (path) async {
         File(path).writeAsStringSync('');
       };
@@ -1483,7 +1398,6 @@ void main() {
               return _FakeFlutterProcess(holderPid: 10, flutterPid: 20);
             };
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
         StartCommand.cdpFifoMaker = (path) async {
@@ -1537,7 +1451,6 @@ void main() {
           };
 
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
@@ -1744,11 +1657,9 @@ void main() {
             return _FakeFlutterProcess(holderPid: 100, flutterPid: 200);
           };
       StartCommand.cdpChromeProber = (port, timeout) async {};
-      StartCommand.cdpChromeNavigator = (port, url) async {};
-      StartCommand.cdpWebServerReadyWaiter = (_, _) async {
-        throw StateError(
-          'Timed out after 90s waiting for "is being served at"',
-        );
+      StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
+      StartCommand.cdpVmServiceScraper = (_) async {
+        throw TimeoutException('Timed out after 90s waiting for the URI');
       };
       StartCommand.cdpFifoMaker = (path) async {
         File(path).writeAsStringSync('');
@@ -1813,7 +1724,6 @@ void main() {
               return _FakeFlutterProcess(holderPid: 100, flutterPid: 200);
             };
         StartCommand.cdpChromeProber = (port, timeout) async {};
-        StartCommand.cdpChromeNavigator = (port, url) async {};
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
         StartCommand.cdpVmServiceScraper = (_) async =>
             'ws://127.0.0.1:8181/abc/ws';
@@ -1828,10 +1738,14 @@ void main() {
 
       test('exists before the web-server wait returns', () async {
         // The web compile is the longest wait of this branch. A caller that
-        // gave up during it left Chrome and flutter running, unrecorded.
+        // gave up during it left flutter running, unrecorded.
         Map<String, dynamic>? duringWait;
         StartCommand.cdpWebServerReadyWaiter = (_, _) async {
           duringWait = await StateFile.read();
+        };
+        Map<String, dynamic>? duringProbe;
+        StartCommand.cdpChromeProber = (_, _) async {
+          duringProbe = await StateFile.read();
         };
 
         final result = await startCdp();
@@ -1840,9 +1754,87 @@ void main() {
         expect(duringWait, isNotNull);
         expect(duringWait!['booting'], isTrue);
         expect(duringWait!['pid'], 200);
-        expect(duringWait!['chromePid'], 7777);
+        expect(duringWait!['chromePid'], isNull);
         expect(duringWait!['cdpPort'], 9223);
-        expect((await StateFile.read())!.containsKey('booting'), isFalse);
+        expect(duringWait!['starterPid'], pid);
+        expect(duringProbe!['booting'], isTrue);
+        expect(
+          duringProbe!['chromePid'],
+          7777,
+          reason: 'a start killed from here on leaves a Chrome to find',
+        );
+        final Map<String, dynamic> ready = (await StateFile.read())!;
+        expect(ready.containsKey('booting'), isFalse);
+        expect(ready.containsKey('starterPid'), isFalse);
+        expect(ready['chromePid'], 7777);
+      });
+
+      test('dates the session after Chrome started, or `stop` would take '
+          'Chrome for a reused pid and leave it running', () async {
+        late DateTime chromeStarted;
+        final launch = StartCommand.cdpProcessStarter;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) {
+              if (exec == '/fake/chrome') {
+                chromeStarted = DateTime.now().toUtc();
+              }
+              return launch(exec, args);
+            };
+        late DateTime serverReady;
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          serverReady = DateTime.now().toUtc();
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 0, reason: result.content);
+        final Map<String, dynamic> state = (await StateFile.read())!;
+        expect(
+          DateTime.parse(state['startedAt'] as String).isBefore(chromeStarted),
+          isFalse,
+        );
+        expect(
+          DateTime.parse(state['buildStartedAt'] as String)
+              .isBefore(serverReady),
+          isTrue,
+        );
+      });
+
+      test('a CDP port taken during the build fails the start before Chrome '
+          'joins somebody else\'s', () async {
+        bool built = false;
+        final launched = <String>[];
+        final launch = StartCommand.cdpProcessStarter;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) {
+              launched.add(exec);
+              return launch(exec, args);
+            };
+        final profile = Directory('${tempProfileRoot.path}/dowel-chrome-9223');
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          built = true;
+          profile.createSync();
+        };
+        StartCommand.cdpPortProbe = (int port) async => !built || port != 9223;
+
+        final result = await startCdp();
+
+        expect(result.code, 1);
+        expect(result.content, contains('CDP port 9223 is already in use'));
+        expect(launched, <String>['sh']);
+        expect(profile.existsSync(), isTrue, reason: 'it is the other one\'s');
+        expect(await StateFile.read(), isNull);
       });
 
       test('is deleted when the start fails', () async {
@@ -1911,6 +1903,255 @@ void main() {
         expect((await StateFile.read())?['pid'], 5555);
         expect(fifo.readAsStringSync(), 'theirs');
         expect(profile.existsSync(), isTrue);
+      });
+
+      test('of a session that replaced this one during the build gets no '
+          'second Chrome on its profile', () async {
+        final launched = <String>[];
+        final launch = StartCommand.cdpProcessStarter;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) {
+              launched.add(exec);
+              return launch(exec, args);
+            };
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          await StateFile.write(<String, dynamic>{'pid': 5555});
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 1);
+        expect(result.content, contains('replaced'));
+        expect(launched, <String>['sh']);
+        expect((await StateFile.read())?['pid'], 5555);
+      });
+
+      group('when a signal cuts the start short', () {
+        late Map<ProcessSignal, StreamController<ProcessSignal>> watched;
+        late List<int> exits;
+
+        File fifo() =>
+            File('${File(StateFile.path).parent.path}/flutter-dev.fifo');
+
+        void send(ProcessSignal signal) => watched[signal]!.add(signal);
+
+        Set<int> signalled() => <int>{
+          for (final (int target, _) in signals) target,
+        };
+
+        void expectNothingWatched() {
+          expect(
+            watched.values.any(
+              (StreamController<ProcessSignal> c) => c.hasListener,
+            ),
+            isFalse,
+          );
+        }
+
+        setUp(() {
+          watched = <ProcessSignal, StreamController<ProcessSignal>>{};
+          exits = <int>[];
+          StartCommand.cdpSignalWatcher = (ProcessSignal signal) =>
+              (watched[signal] = StreamController<ProcessSignal>()).stream;
+          StartCommand.cdpExit = exits.add;
+        });
+
+        tearDown(() {
+          StartCommand.cdpSignalWatcher = StartCommand.defaultSignalWatcher;
+          StartCommand.cdpExit = exit;
+          StartCommand.cdpSignalRepeatWindow = const Duration(seconds: 1);
+        });
+
+        for (final (ProcessSignal signal, int code) in <(ProcessSignal, int)>[
+          (ProcessSignal.sigint, 130),
+          (ProcessSignal.sigterm, 143),
+        ]) {
+          test('$signal during the build reaps flutter, deletes the record and '
+              'ends the process with $code', () async {
+            StartCommand.cdpWebServerReadyWaiter = (_, _) {
+              send(signal);
+              return Completer<void>().future;
+            };
+
+            final result = await startCdp();
+
+            expect(exits, <int>[code]);
+            expect(result.code, code);
+            expect(signalled(), <int>{100, 200});
+            expect(await StateFile.read(), isNull);
+            expect(fifo().existsSync(), isFalse);
+            expectNothingWatched();
+          });
+        }
+
+        test('after Chrome opened reaps Chrome and its profile too', () async {
+          final profile = Directory(
+            '${tempProfileRoot.path}/dowel-chrome-9223',
+          );
+          StartCommand.cdpVmServiceScraper = (_) {
+            profile.createSync();
+            send(ProcessSignal.sigterm);
+            return Completer<String>().future;
+          };
+
+          final result = await startCdp();
+
+          expect(result.code, 143);
+          expect(signalled(), <int>{100, 200, 7777});
+          expect(profile.existsSync(), isFalse);
+          expect(await StateFile.read(), isNull);
+        });
+
+        test('while Chrome is being spawned reaps the Chrome that comes out '
+            'of it', () async {
+          final launch = StartCommand.cdpProcessStarter;
+          StartCommand.cdpProcessStarter =
+              (
+                String exec,
+                List<String> args, {
+                String? workingDirectory,
+                ProcessStartMode? mode,
+              }) async {
+                if (exec == '/fake/chrome') {
+                  send(ProcessSignal.sigterm);
+                  await Future<void>.delayed(const Duration(milliseconds: 20));
+                }
+                return launch(exec, args);
+              };
+          StartCommand.cdpChromeProber = (_, _) => Completer<void>().future;
+
+          final result = await startCdp();
+
+          expect(result.code, 143);
+          expect(signalled(), <int>{100, 200, 7777});
+          expect(await StateFile.read(), isNull);
+        });
+
+        test('while flutter is being spawned reaps it and never launches '
+            'Chrome', () async {
+          final launched = <String>[];
+          final launch = StartCommand.cdpProcessStarter;
+          StartCommand.cdpProcessStarter =
+              (
+                String exec,
+                List<String> args, {
+                String? workingDirectory,
+                ProcessStartMode? mode,
+              }) async {
+                launched.add(exec);
+                send(ProcessSignal.sigterm);
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+                return launch(exec, args);
+              };
+
+          final result = await startCdp();
+
+          expect(result.code, 143);
+          expect(launched, <String>['sh']);
+          expect(signalled(), <int>{100, 200});
+          expect(await StateFile.read(), isNull);
+        });
+
+        test('during the reap of a failed start still ends the process, after '
+            'the reap', () async {
+          StartCommand.cdpVmServiceScraper = (_) async {
+            throw StateError('no URI');
+          };
+          StartCommand.cdpKillPid = (pid, [signal = ProcessSignal.sigterm]) {
+            if (signals.isEmpty) send(ProcessSignal.sigterm);
+            signals.add((pid, signal));
+            return true;
+          };
+
+          final result = await startCdp();
+
+          expect(result.content, contains('no URI'));
+          expect(exits, <int>[143]);
+          expect(await StateFile.read(), isNull);
+        });
+
+        for (final (String label, Duration window, bool endsAtOnce)
+            in <(String, Duration, bool)>[
+              ('a second one ends the process at once', Duration.zero, true),
+              (
+                'a repeat of the first one (`timeout` sends two) does not end '
+                    'the reap',
+                const Duration(minutes: 1),
+                false,
+              ),
+            ]) {
+          test(label, () async {
+            StartCommand.cdpSignalRepeatWindow = window;
+            StartCommand.cdpWebServerReadyWaiter = (_, _) {
+              send(ProcessSignal.sigterm);
+              return Completer<void>().future;
+            };
+            final Completer<void> reaping = Completer<void>();
+            final Completer<void> release = Completer<void>();
+            final run = StartCommand.cdpProcessRunner;
+            StartCommand.cdpProcessRunner =
+                (
+                  String exec,
+                  List<String> args, {
+                  String? workingDirectory,
+                  Map<String, String>? environment,
+                  bool includeParentEnvironment = true,
+                  bool runInShell = false,
+                  Encoding? stdoutEncoding,
+                  Encoding? stderrEncoding,
+                }) async {
+                  if (exec == 'ps') {
+                    if (!reaping.isCompleted) reaping.complete();
+                    await release.future;
+                  }
+                  return run(exec, args);
+                };
+
+            final Future<({int code, String content})> start = startCdp();
+            await reaping.future;
+            send(ProcessSignal.sigint);
+            await pumpEventQueue();
+            final List<int> duringReap = List<int>.of(exits);
+            release.complete();
+            await start;
+
+            expect(duringReap, endsAtOnce ? <int>[130] : isEmpty);
+            expect(exits.last, 143);
+          });
+        }
+
+        test('watches SIGINT and SIGTERM only, and nothing once the start '
+            'returned', () async {
+          final result = await startCdp();
+
+          expect(result.code, 0, reason: result.content);
+          expect(
+            watched.keys,
+            unorderedEquals(<ProcessSignal>[
+              ProcessSignal.sigint,
+              ProcessSignal.sigterm,
+            ]),
+          );
+          expectNothingWatched();
+          expect(exits, isEmpty);
+        });
+
+        test('a start without --cdp-port watches nothing', () async {
+          final code = await StartCommand().handle(
+            DowelContext.bare(
+              MapInput(<String, dynamic>{'device': 'macos'}),
+              BufferedOutput(),
+            ),
+          );
+
+          expect(code, 0);
+          expect(watched, isEmpty);
+        });
       });
 
       test(
@@ -2088,106 +2329,6 @@ void main() {
     );
   });
 
-  group('StartCommand.defaultChromeNavigate (regression: page-target selection)', () {
-    // Regression guard for commit 871d0a7: defaultChromeNavigate must select
-    // the first page-type target from /json, NOT the browser-level endpoint
-    // that appears earlier in the list. If it regresses to selecting the
-    // browser entry, the recorded url assertion fails because the browser ws
-    // path never receives a Page.navigate frame.
-    test('selects page-type target from /json even when browser entry is first, '
-        'and delivers Page.navigate with the correct url', () async {
-      // 1. Stand up the fake CDP HTTP + WebSocket server on an ephemeral port.
-      //    Bind to the 'localhost' hostname (not a fixed IPv4 literal) so the
-      //    server is reachable however localhost resolves on the host
-      //    (127.0.0.1 or ::1). defaultChromeNavigate connects via
-      //    http://localhost:<port>, so server + client must share the same
-      //    name resolution or the connect races to the wrong stack.
-      final server = await HttpServer.bind('localhost', 0);
-      final port = server.port;
-      const host = 'localhost';
-
-      String? recordedNavigateUrl;
-      final navigateCompleter = Completer<void>();
-
-      // 2. Serve requests: /json for HTTP, ws paths for WebSocket upgrades.
-      server.listen((HttpRequest request) async {
-        if (request.uri.path == '/json' &&
-            !WebSocketTransformer.isUpgradeRequest(request)) {
-          // Return the targets list: browser FIRST, page SECOND.
-          final targets = jsonEncode(<Map<String, dynamic>>[
-            <String, dynamic>{
-              'type': 'browser',
-              'webSocketDebuggerUrl':
-                  'ws://$host:$port/devtools/browser/fake-browser-id',
-            },
-            <String, dynamic>{
-              'type': 'page',
-              'webSocketDebuggerUrl':
-                  'ws://$host:$port/devtools/page/fake-page-id',
-            },
-          ]);
-          request.response
-            ..statusCode = 200
-            ..headers.contentType = ContentType.json
-            ..write(targets);
-          await request.response.close();
-          return;
-        }
-
-        if (request.uri.path == '/devtools/page/fake-page-id' &&
-            WebSocketTransformer.isUpgradeRequest(request)) {
-          // Accept the WebSocket upgrade on the page path, record the navigate
-          // url, and ack with id:1.
-          final ws = await WebSocketTransformer.upgrade(request);
-          ws.listen((dynamic raw) async {
-            if (navigateCompleter.isCompleted) return;
-            try {
-              final decoded = jsonDecode(raw as String) as Map<String, dynamic>;
-              if (decoded['method'] == 'Page.navigate') {
-                final params = decoded['params'] as Map<String, dynamic>?;
-                recordedNavigateUrl = params?['url'] as String?;
-                ws.add(jsonEncode(<String, dynamic>{'id': 1}));
-                await ws.close();
-                navigateCompleter.complete();
-              }
-            } catch (e, st) {
-              if (!navigateCompleter.isCompleted) {
-                navigateCompleter.completeError(e, st);
-              }
-            }
-          });
-          return;
-        }
-
-        // Any other request (e.g. browser ws path) closes immediately to make
-        // the regression obvious: connecting to it would cause the test to hang
-        // or fail rather than silently succeed.
-        request.response.statusCode = 404;
-        await request.response.close();
-      });
-
-      try {
-        // 3. Invoke the real defaultChromeNavigate; must complete without throw.
-        const targetUrl = 'http://localhost:3100';
-        await StartCommand.defaultChromeNavigate(port, targetUrl);
-
-        // 4. Wait for the navigate frame to be processed by the fake server.
-        await navigateCompleter.future;
-
-        // 5. Assert page-target received the correct url.
-        expect(
-          recordedNavigateUrl,
-          equals(targetUrl),
-          reason:
-              'page-type WebSocket must receive the Page.navigate url; '
-              'if the browser entry was selected instead, this assertion fails',
-        );
-      } finally {
-        await server.close(force: true);
-      }
-    });
-  });
-
   group(
     'StartCommand handle() on the native branch, vm-service-port warning',
     () {
@@ -2294,7 +2435,6 @@ void main() {
   group('StartCommand opt-in switches', () {
     late Directory tempHome;
     late List<List<String>> spawned;
-    late List<String> pageCalls;
 
     setUp(() {
       // The space proves the quoting inside `sh -c`.
@@ -2302,7 +2442,6 @@ void main() {
       StateFile.debugHomeOverride = tempHome.path;
       StateFile.debugProjectRootOverride = Directory.current.path;
       spawned = <List<String>>[];
-      pageCalls = <String>[];
       StartCommand.startEnvironment = <String, String>{};
       StartCommand.startIsMacOs = true;
       // A failed start signals the fake pids, which may be real ones here.
@@ -2345,12 +2484,6 @@ void main() {
           };
       StartCommand.cdpChromeProber = (_, _) async {};
       StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
-      StartCommand.cdpChromeNavigator = (int port, String url) async {
-        pageCalls.add('navigate $port');
-      };
-      StartCommand.cdpPageActivator = (int port) async {
-        pageCalls.add('bringToFront $port');
-      };
       StartCommand.cdpVmServiceScraper = (_) async =>
           'ws://127.0.0.1:8181/abc/ws';
       StartCommand.cdpFifoMaker = (String path) async {
@@ -2379,8 +2512,6 @@ void main() {
           );
       StartCommand.cdpChromeProber = StartCommand.defaultChromeProbe;
       StartCommand.cdpWebServerReadyWaiter = null;
-      StartCommand.cdpChromeNavigator = StartCommand.defaultChromeNavigate;
-      StartCommand.cdpPageActivator = StartCommand.defaultPageActivate;
       StartCommand.cdpVmServiceScraper = null;
       StartCommand.cdpFifoMaker = null;
       tempHome.deleteSync(recursive: true);
@@ -2414,8 +2545,8 @@ void main() {
     int count(String text, String needle) => needle.allMatches(text).length;
 
     group('headless', () {
-      test('adds the Chrome switches and one bringToFront after the '
-          'navigation, and records the mode', () async {
+      test('adds the Chrome switches before the app URL and records the '
+          'mode', () async {
         final result = await start(<String>['--headless', '--cdp-port=9222']);
 
         expect(result.code, 0, reason: result.output);
@@ -2423,8 +2554,7 @@ void main() {
           chromeArgs(),
           containsAll(<String>['--headless=new', '--window-size=1440,900']),
         );
-        expect(chromeArgs().last, 'about:blank');
-        expect(pageCalls, <String>['navigate 9222', 'bringToFront 9222']);
+        expect(chromeArgs().last, 'http://localhost:3100/');
         final state = await StateFile.read();
         expect(state!['headless'], isTrue);
         expect(state['background'], isFalse);
@@ -2436,23 +2566,9 @@ void main() {
         expect(result.code, 0, reason: result.output);
         expect(chromeArgs().join(' '), isNot(contains('--headless')));
         expect(chromeArgs().join(' '), isNot(contains('--window-size')));
-        expect(pageCalls, <String>['navigate 9222']);
         final state = await StateFile.read();
         expect(state!['headless'], isFalse);
         expect(state['background'], isFalse);
-      });
-
-      test('sends no bringToFront to the Chrome of a session that replaced '
-          'this one, which may be headed', () async {
-        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
-          final state = await StateFile.read();
-          await StateFile.write(<String, dynamic>{...state!, 'pid': 999});
-        };
-
-        final result = await start(<String>['--headless', '--cdp-port=9222']);
-
-        expect(result.code, 1);
-        expect(pageCalls, <String>['navigate 9222']);
       });
 
       test('without --cdp-port exits 1, spawns nothing, touches nothing and '
@@ -2663,6 +2779,118 @@ void main() {
         expect(result.code, 1);
         expect(result.output, contains('a:b'));
         expect(spawned, isEmpty);
+      });
+    });
+
+    group('sound', () {
+      const String chromeSwitch = '--disable-audio-output';
+      const String browserFlag = '--web-browser-flag=$chromeSwitch';
+
+      /// Runs the real shell payload, with [inherited] as its environment and a
+      /// stand-in `flutter` that says what `DOWEL_MUTED` it got.
+      Future<String> mutedSeenByFlutter([
+        Map<String, String> inherited = const <String, String>{},
+      ]) async {
+        final stubs = Directory('${tempHome.path}/stubs')..createSync();
+        final File tail = File('${stubs.path}/tail')
+          ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+        final File flutter = File('${stubs.path}/flutter')
+          ..writeAsStringSync(
+            '#!/bin/sh\nprintf "%s\\n" "\${DOWEL_MUTED-unset}"\n',
+          );
+        await Process.run('chmod', <String>['755', tail.path, flutter.path]);
+        await Process.run(
+          '/bin/sh',
+          <String>['-c', '${shellPayload()} ; wait'],
+          environment: <String, String>{
+            'PATH': '${stubs.path}:/usr/bin:/bin',
+            ...inherited,
+          },
+        );
+        return File('${File(StateFile.path).parent.path}/flutter-dev.log')
+            .readAsStringSync()
+            .trim();
+      }
+
+      test('a CDP start takes the audio output from its Chrome', () async {
+        final result = await start(<String>['--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), contains(chromeSwitch));
+        expect(chromeArgs().last, 'http://localhost:3100/');
+        expect(shellPayload(), isNot(contains('--web-browser-flag')));
+        expect(await mutedSeenByFlutter(), '1');
+        expect((await StateFile.read())!['sound'], isFalse);
+      });
+
+      test('a plain Chrome start hands the switch to flutter run', () async {
+        final result = await start(<String>[
+          '--flutter-arg=--web-browser-flag=--lang=tr',
+        ]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(shellPayload(), contains(browserFlag));
+        expect(shellPayload(), contains('--web-browser-flag=--lang=tr'));
+        expect((await StateFile.read())!['sound'], isFalse);
+      });
+
+      test(
+        'a web-server without a CDP port opens no browser to mute',
+        () async {
+          final result = await start(<String>['--device=web-server']);
+
+          expect(result.code, 0, reason: result.output);
+          expect(shellPayload(), isNot(contains(chromeSwitch)));
+        },
+      );
+
+      test('a macOS app gets DOWEL_MUTED=1 from flutter run', () async {
+        final result = await start(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(result.output, isNot(contains('sound')));
+        expect(shellPayload(), isNot(contains(chromeSwitch)));
+        expect(await mutedSeenByFlutter(), '1');
+      });
+
+      for (final (String label, List<String> args, String? variable)
+          in <(String, List<String>, String?)>[
+            ('--sound', <String>['--sound'], null),
+            ('DOWEL_SOUND=1', <String>[], '1'),
+          ]) {
+        test('$label mutes nothing, not even by an inherited '
+            'DOWEL_MUTED', () async {
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_SOUND': ?variable,
+          };
+
+          final plain = await start(args);
+
+          expect(plain.code, 0, reason: plain.output);
+          expect(shellPayload(), isNot(contains(chromeSwitch)));
+          expect(
+            await mutedSeenByFlutter(<String, String>{'DOWEL_MUTED': '1'}),
+            'unset',
+          );
+          expect((await StateFile.read())!['sound'], isTrue);
+
+          spawned.clear();
+          await StateFile.delete();
+          final cdp = await start(<String>[...args, '--cdp-port=9222']);
+
+          expect(cdp.code, 0, reason: cdp.output);
+          expect(chromeArgs(), isNot(contains(chromeSwitch)));
+        });
+      }
+
+      test('--no-sound beats DOWEL_SOUND=1', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_SOUND': '1'};
+
+        final result = await start(<String>['--no-sound', '--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), contains(chromeSwitch));
+        expect((await StateFile.read())!['sound'], isFalse);
       });
     });
 
@@ -3143,6 +3371,16 @@ void main() {
               <String>['background', 'false', 'true'],
             ),
             (
+              <String>['--sound'],
+              <String>[],
+              <String>['--sound: requested false, the app runs with true'],
+            ),
+            (
+              <String>[],
+              <String>['--sound'],
+              <String>['--sound: requested true, the app runs with false'],
+            ),
+            (
               <String>['--flutter-arg=--flavor=dev'],
               <String>[],
               <String>['flutter-arg', '--flavor=dev', '[]'],
@@ -3192,6 +3430,19 @@ void main() {
           expectRefused(await reuse(<String>['--device=macos']), <String>[key]);
         });
       }
+
+      // An older dowel recorded no `sound` and muted nothing.
+      test('takes a session that never recorded sound as one with '
+          'sound', () async {
+        await startApp(<String>['--device=macos']);
+        rewriteRecord((Map<String, dynamic> state) => state.remove('sound'));
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          '--sound: requested false, the app runs with true',
+        ]);
+        final result = await reuse(<String>['--device=macos', '--sound']);
+        expect(result.code, 0, reason: result.output);
+      });
 
       test('refuses the session of another project', () async {
         await startApp(<String>['--device=macos']);
@@ -3388,6 +3639,20 @@ void main() {
         });
       }
 
+      test('refuses a CDP session when web/index.html was edited during the '
+          'build', () async {
+        // Chrome starts after the build and moves `startedAt` with it.
+        const List<String> args = <String>['--cdp-port=9222'];
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          File(pathOf('web/index.html')).writeAsStringSync('edited');
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        };
+        await startApp(args);
+
+        expectRefused(await reuse(args), <String>['web/index.html']);
+      });
+
       test('a failed hot restart exits 1 with the lines of Flutter', () async {
         await startApp(<String>['--device=macos']);
 
@@ -3511,6 +3776,7 @@ void main() {
           <String>['-a', 'Simulator'],
           <String>['-a', 'My App.app'],
           <String>['https://example.com/a?b=c d'],
+          <String>['https://example.app'],
           <String>['X.app', 'Y.app'],
         ]) {
           expect(await openedWith(untouched), untouched);
@@ -3526,50 +3792,6 @@ void main() {
         expect(commands, hasLength(2));
         expect(commands, everyElement(contains('exec /usr/bin/open ')));
       });
-    });
-
-    test('defaultPageActivate sends Page.bringToFront to the page target and '
-        'waits for the answer', () async {
-      final server = await HttpServer.bind('localhost', 0);
-      addTearDown(() => server.close(force: true));
-      final methods = <String>[];
-      server.listen((HttpRequest request) async {
-        if (WebSocketTransformer.isUpgradeRequest(request)) {
-          final socket = await WebSocketTransformer.upgrade(request);
-          socket.listen((dynamic raw) {
-            final message = jsonDecode(raw as String) as Map<String, dynamic>;
-            methods.add('${request.uri.path} ${message['method']}');
-            socket.add(
-              jsonEncode(<String, dynamic>{
-                'id': message['id'],
-                'error': <String, dynamic>{'message': 'no page'},
-              }),
-            );
-          });
-          return;
-        }
-        request.response.write(
-          jsonEncode(<Map<String, dynamic>>[
-            <String, dynamic>{
-              'type': 'page',
-              'webSocketDebuggerUrl': 'ws://localhost:${server.port}/page/1',
-            },
-          ]),
-        );
-        await request.response.close();
-      });
-
-      await expectLater(
-        StartCommand.defaultPageActivate(server.port),
-        throwsA(
-          isA<StateError>().having(
-            (StateError error) => error.message,
-            'message',
-            allOf(contains('Page.bringToFront'), contains('no page')),
-          ),
-        ),
-      );
-      expect(methods, <String>['/page/1 Page.bringToFront']);
     });
   });
 }
@@ -3645,17 +3867,13 @@ class _NoopProcess implements Process {
 }
 
 class _SpyProcess implements Process {
-  _SpyProcess({required this.pid, this.onKill});
+  _SpyProcess({required this.pid});
   @override
   final int pid;
-  final void Function(ProcessSignal)? onKill;
   @override
   Future<int> get exitCode => Future<int>.value(0);
   @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    onKill?.call(signal);
-    return true;
-  }
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
 
   @override
   Stream<List<int>> get stdout => const Stream<List<int>>.empty();

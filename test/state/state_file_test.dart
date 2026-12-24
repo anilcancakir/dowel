@@ -37,6 +37,21 @@ void main() {
       expect(await StateFile.read(), isNull);
     });
 
+    test('a named session that is missing does not read as the pointer '
+        'instead', () async {
+      // The ownership check lets a named session through, so `stop` would end
+      // whichever app the pointer describes.
+      File(StateFile.legacyPointerPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"pid": 4711, "projectRoot": "/another/app"}');
+      expect(await StateFile.read(), isNotNull);
+
+      StateFile.pathOverride = '${tempHome.path}/missing.json';
+      addTearDown(() => StateFile.pathOverride = null);
+
+      expect(await StateFile.read(), isNull);
+    });
+
     test('write then read round-trips a map', () async {
       final payload = <String, dynamic>{
         'pid': 1234,

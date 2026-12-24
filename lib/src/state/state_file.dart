@@ -38,6 +38,10 @@ import 'package:meta/meta.dart';
 ///   the VM Service URI landing. A caller that gave up in that window left
 ///   the app running, and this says the record is incomplete rather than
 ///   wrong
+/// - `starterPid` (int, optional): the process that runs `start`, present only
+///   while a `--cdp-port` session is `booting`. That process opens the Chrome
+///   the VM Service waits for, so once it is gone the session never gets ready
+///   and the next `start` clears it
 /// - `vmServiceUri` (string, null while `booting`): canonical
 ///   `ws://host:port/<token>/ws`
 /// - `webPort` (int, required): `--web-port` passed to flutter
@@ -45,7 +49,12 @@ import 'package:meta/meta.dart';
 ///   `--vm-service-port`, not necessarily the one in `vmServiceUri`, which is
 ///   the one to connect to (a device that forwards no device-side port, such
 ///   as a desktop or web-server session, ignores the request)
-/// - `startedAt` (ISO 8601 UTC string, required)
+/// - `startedAt` (ISO 8601 UTC string, required): when the last process this
+///   record names had started. `stop` leaves a pid that is younger alone, as a
+///   reused number
+/// - `buildStartedAt` (ISO 8601 UTC string, optional): when the build began,
+///   on a `--cdp-port` session, whose `startedAt` moves when Chrome is
+///   launched after it
 /// - `readyAt` (ISO 8601 UTC string, optional): when the VM Service URI
 ///   landed; absent while `booting`, after a start that was cut short, and on
 ///   a session an older dowel started
@@ -53,11 +62,15 @@ import 'package:meta/meta.dart';
 /// - `projectRoot` (string, required)
 /// - `device` (string, required, `chrome` | `macos` | `linux` | `windows` |
 ///   device UDID)
-/// - `chromePid` (int | null, D6 Chrome capture outcome)
+/// - `chromePid` (int | null): the Chrome of `--cdp-port`, null until the build
+///   is done and `start` has launched it
 /// - `tmpProfileDir` (string | null, D6 Chrome capture outcome)
 /// - `cdpPort` (int | null, --cdp-port value passed to start; null when CDP not enabled)
 /// - `headless`, `background` (bool, optional): the window modes of `start`,
 ///   recorded `false` too; absent on a session an older dowel started
+/// - `sound` (bool, optional): whether the app was started with sound,
+///   recorded `false` too; absent on a session an older dowel started, which
+///   muted nothing
 /// - `dds` (bool, optional): whether `--dds` was on; absent on a session an
 ///   older dowel started
 final class StateFile {
@@ -174,9 +187,13 @@ final class StateFile {
   ///
   /// Falls back to the legacy pointer when no session file exists, so an app
   /// started by an older dowel, or a hand-written `~/.dowel/state.json`
-  /// from the documented recovery recipe, still resolves.
+  /// from the documented recovery recipe, still resolves. A session named by
+  /// [explicitPath] never falls back: the ownership check lets a named session
+  /// through, so the pointer would hand over another project's app.
   static Future<Map<String, dynamic>?> read() async {
-    return await _readFile(path) ?? await _readFile(legacyPointerPath);
+    final Map<String, dynamic>? session = await _readFile(path);
+    if (session != null || explicitPath() != null) return session;
+    return _readFile(legacyPointerPath);
   }
 
   static Future<Map<String, dynamic>?> _readFile(String at) async {

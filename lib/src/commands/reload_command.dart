@@ -138,7 +138,15 @@ abstract final class FlutterKeystroke {
   /// A fatal error ends the run, and Flutter then prints "Application
   /// finished." before `ready` instead of the "Try again" text.
   static final RegExp _failureLine = RegExp(
-    r'Try again after fixing|Application finished\.',
+    r'^\s*(?:\[[^\]]*\]\s*)?'
+    r'(?:Try again after fixing the above error\(s\)|Application finished)'
+    r'\.\s*$',
+  );
+
+  /// Like [_failureLine] a whole line, because the log holds the app's own
+  /// output too.
+  static final RegExp _noClientLine = RegExp(
+    r'^\s*(?:\[[^\]]*\]\s*)?Recompile complete\. No client connected\.\s*$',
   );
 
   /// Sends [key] to this project's session and prints the verdict. The body of
@@ -205,13 +213,14 @@ abstract final class FlutterKeystroke {
         'Pipe missing: $pipePath. Run `dowel restart`.',
       );
     }
-    if (_isProfileBuild(state)) {
+    if (_ignoresKey(key, state)) {
       return KeystrokeResult(
         KeystrokeOutcome.failed,
-        'This session is a profile build, where Flutter ignores '
-        '`${key.key}`. Run `dowel restart` to rebuild it with your change, or '
-        'start a debug build (without --profile-static and '
-        '--flutter-arg=--profile) to use `dowel ${key.label}`.',
+        'Flutter ignores `${key.key}` in this session, because it is a '
+        'profile build, a release build or runs with --no-hot. Run '
+        '`dowel restart` to rebuild it with your change, or start a debug '
+        'build (without --profile-static and --flutter-arg=--profile, '
+        '--release or --no-hot) to use `dowel ${key.label}`.',
       );
     }
     final int? flutterPid = state['pid'] as int?;
@@ -299,17 +308,20 @@ abstract final class FlutterKeystroke {
     }
   }
 
-  /// Whether [state] records a build Flutter cannot reload. `profile: static`
-  /// is only a label on a browser session: `start` forwards `--profile` for it
-  /// on the other devices alone.
-  static bool _isProfileBuild(Map<String, dynamic> state) {
+  /// Whether Flutter drops [key] in the session [state] records.
+  /// `profile: static` is only a label on a browser session: `start` forwards
+  /// `--profile` for it on the other devices alone. With `--no-hot` a browser
+  /// session still carries out `r`, as a restart.
+  static bool _ignoresKey(FlutterKey key, Map<String, dynamic> state) {
     final Object? device = state['device'];
-    final bool staticOnDevice =
-        state['profile'] == 'static' &&
-        device != null &&
-        !StartCommand.browserDevices.contains(device);
-    final List<dynamic>? flutterArgs = state['flutterArgs'] as List<dynamic>?;
-    return staticOnDevice || (flutterArgs?.contains('--profile') ?? false);
+    final bool browser = StartCommand.browserDevices.contains(device);
+    final List<dynamic> flutterArgs =
+        state['flutterArgs'] as List<dynamic>? ?? const <dynamic>[];
+    return (state['profile'] == 'static' && device != null && !browser) ||
+        flutterArgs.contains('--profile') ||
+        flutterArgs.contains('--release') ||
+        (flutterArgs.contains('--no-hot') &&
+            !(browser && key == FlutterKey.reload));
   }
 
   /// Whether [lines] end inside a reload that has not reached its `ready`.
@@ -388,7 +400,7 @@ abstract final class FlutterKeystroke {
   /// What [lines] say on their own: a failure wins over a success line, and
   /// null means neither is there.
   static KeystrokeResult? _judge(FlutterKey key, List<String> lines) {
-    if (lines.any((String line) => line.contains('No client connected'))) {
+    if (lines.any(_noClientLine.hasMatch)) {
       return KeystrokeResult(
         KeystrokeOutcome.failed,
         'Flutter recompiled, but no browser is connected to the app, so '

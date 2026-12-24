@@ -51,7 +51,7 @@ All of them are also surfaced as MCP tools. Together with `list`, `doctor` and `
 | `stop` | Stop the running flutter app's whole process group, wait until it and its web port are gone, and delete this project's session. | none | dowel_stop |
 | `status` | Print JSON status of the recorded flutter app. | none | dowel_status |
 | `logs` | Print or `--follow` the captured flutter run log. | none | dowel_logs |
-| `restart` | Stop and start the running flutter app; carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg` values, profile build mode and [headless and background modes](start.md#window-modes) across. | none | dowel_restart |
+| `restart` | Stop and start the running flutter app; carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg` values, profile build mode, [headless and background modes](start.md#window-modes) and [sound setting](start.md#sound) across. | none | dowel_restart |
 | `reload` | Hot reload the running app (sends `r` to flutter run's stdin). State preserved. | none | dowel_reload |
 | `hot-restart` | Hot restart the running app (sends `R` to flutter run's stdin). Drops Dart state, keeps process. | none | dowel_hot_restart |
 
@@ -60,7 +60,7 @@ All of them are also surfaced as MCP tools. Together with `list`, `doctor` and `
 | Exit | Meaning |
 |:---|:---|
 | 0 | Flutter printed its `Reloaded` or `Restarted` line and no failure after it. The line is printed. |
-| 1 | The app does not run the new code: Flutter rejected the change, no browser is connected, `flutter run` is gone, or another `start` replaced the session. What Flutter logged after the key is printed. A profile build is refused before the key is sent, because Flutter ignores both keys there: use `restart`. A session of another project is refused too. |
+| 1 | The app does not run the new code: Flutter rejected the change, no browser is connected, `flutter run` is gone, or another `start` replaced the session. What Flutter logged after the key is printed. A profile or release build, or a session with `--flutter-arg=--no-hot`, is refused before the key is sent, because Flutter ignores both keys there: use `restart`. On web `--no-hot` still allows `reload`. A session of another project is refused too. |
 | 2 | No session, or the session has no FIFO. |
 | 75 | No answer in time, or Flutter was still busy with an earlier key. The outcome is unknown: read `logs`, then run the command again. |
 

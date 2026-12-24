@@ -384,4 +384,158 @@ chmod +x "$out/bundle/bin/dispatcher"
       );
     });
   });
+
+  group('bin_dowel.sh.stub Dart SDK version source', () {
+    late _SdkFixture fixture;
+
+    setUp(() async => fixture = await _SdkFixture.create());
+    tearDown(() => fixture.root.deleteSync(recursive: true));
+
+    test(
+      'a Flutter SDK is read from bin/cache, not from its root version file',
+      () async {
+        final bin = await fixture.fakeDart('flutter/bin');
+        fixture.write('flutter/bin/internal/shared.sh', '');
+        fixture.write('flutter/bin/cache/dart-sdk/version', '3.14.0\n');
+        fixture.write('flutter/version', '3.50.0\n');
+
+        await fixture.run(bin);
+        await fixture.run(bin);
+
+        expect(fixture.stampVersion, '3.14.0');
+        expect(fixture.dartCalls, [
+          'build',
+        ], reason: 'no --version, and the second call finds the stamp current');
+      },
+    );
+
+    test('a standalone SDK is read from the version file beside bin', () async {
+      final bin = await fixture.fakeDart('dart-sdk/bin');
+      fixture.write('dart-sdk/version', '3.13.1\n');
+
+      await fixture.run(bin);
+      await fixture.run(bin);
+
+      expect(fixture.stampVersion, '3.13.1');
+      expect(fixture.dartCalls, ['build']);
+    });
+
+    test('a symlinked dart is resolved through relative links, past a looping one', () async {
+      // 1. links/dart -> ../shims/dart -> ../dart-sdk/bin/dart, both relative.
+      await fixture.fakeDart('dart-sdk/bin');
+      fixture.write('dart-sdk/version', '3.13.1\n');
+      fixture.link('shims/dart', '../dart-sdk/bin/dart');
+      final links = fixture.link('links/dart', '../shims/dart');
+
+      // 2. A looping `dart` earlier on PATH must neither hang nor be followed.
+      final loop = fixture.link('loop/dart', 'other');
+      fixture.link('loop/other', 'dart');
+
+      await fixture.run('$loop:$links');
+
+      expect(fixture.stampVersion, '3.13.1');
+      expect(fixture.dartCalls, ['build']);
+    });
+
+    test('dart --version still answers when no version file exists', () async {
+      final bin = await fixture.fakeDart('tools/bin');
+
+      await fixture.run(bin);
+
+      expect(fixture.stampVersion, '9.9.9');
+      expect(fixture.dartCalls, ['--version', 'build']);
+    });
+
+    test('a Flutter SDK with an unfilled cache asks dart, not the root version file', () async {
+      final bin = await fixture.fakeDart('flutter/bin');
+      fixture.write('flutter/bin/internal/shared.sh', '');
+      fixture.write('flutter/version', '3.50.0\n');
+
+      await fixture.run(bin);
+
+      expect(fixture.stampVersion, '9.9.9');
+      expect(fixture.dartCalls, ['--version', 'build']);
+    });
+  });
+}
+
+/// A consumer project around the rendered stub, plus fake Dart SDK layouts.
+final class _SdkFixture {
+  _SdkFixture._(this.root);
+
+  final Directory root;
+
+  static Future<_SdkFixture> create() async {
+    final fixture = _SdkFixture._(
+      Directory.systemTemp.createTempSync('dowel_sdk_'),
+    );
+
+    // Sources predate the first build, so only the SDK version can make it stale.
+    for (final source in [
+      'pubspec.yaml',
+      'pubspec.lock',
+      'lib/app/_plugins.g.dart',
+    ]) {
+      fixture
+          .write('project/$source', '')
+          .setLastModifiedSync(
+            DateTime.now().subtract(const Duration(seconds: 10)),
+          );
+    }
+    final wrapper = fixture.write(
+      'project/bin/dowel',
+      StubLoader.load('bin_dowel.sh'),
+    );
+    await Process.run('chmod', ['+x', wrapper.path]);
+    return fixture;
+  }
+
+  File write(String path, String content) => File(p.join(root.path, path))
+    ..createSync(recursive: true)
+    ..writeAsStringSync(content);
+
+  /// Creates a symlink at [path] and returns the directory holding it.
+  String link(String path, String target) {
+    final link = Link(p.join(root.path, path))
+      ..createSync(target, recursive: true);
+    return link.parent.path;
+  }
+
+  /// A `dart` under [binDir] that logs its first argument, answers `--version`
+  /// with 9.9.9 and emits a binary for `build cli`. Returns [binDir] in full.
+  Future<String> fakeDart(String binDir) async {
+    final dart = write('$binDir/dart', r'''#!/bin/sh
+echo "$1" >> "$DOWEL_FAKE_DART_LOG"
+if [ "$1" = "--version" ]; then echo "Dart SDK version: 9.9.9 (stable)"; exit 0; fi
+while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+mkdir -p "$out/bundle/bin"
+printf '#!/bin/sh\nexit 0\n' > "$out/bundle/bin/dispatcher"
+chmod +x "$out/bundle/bin/dispatcher"
+''');
+    await Process.run('chmod', ['+x', dart.path]);
+    return dart.parent.path;
+  }
+
+  Future<void> run(String dartPath) async {
+    final result = await Process.run(
+      p.join(root.path, 'project', 'bin', 'dowel'),
+      ['list'],
+      environment: {
+        'PATH': '$dartPath:${Platform.environment['PATH']}',
+        'DOWEL_FAKE_DART_LOG': p.join(root.path, 'dart.log'),
+      },
+    );
+    expect(result.exitCode, 0, reason: 'stderr: ${result.stderr}');
+  }
+
+  List<String> get dartCalls =>
+      File(p.join(root.path, 'dart.log')).readAsLinesSync();
+
+  /// The SDK half of the `<lock hash>:<sdk version>` stamp.
+  String get stampVersion =>
+      File(p.join(root.path, 'project', '.dowel', 'build.stamp'))
+          .readAsStringSync()
+          .trim()
+          .split(':')
+          .last;
 }

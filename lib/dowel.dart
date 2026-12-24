@@ -63,11 +63,9 @@ export 'src/commands/restart_command.dart' show RestartCommand;
 export 'src/commands/start_command.dart'
     show
         CdpChromeBinaryResolver,
-        CdpChromeNavigator,
         CdpChromeProber,
         CdpFifoMaker,
         CdpKillPid,
-        CdpPageActivator,
         CdpPortProbe,
         CdpProcessRunner,
         CdpProcessStarter,

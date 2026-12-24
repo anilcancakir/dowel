@@ -6,6 +6,7 @@ import '../console/dowel_context.dart';
 import '../console/command_boot.dart';
 import '../console/process_alive.dart';
 import '../state/state_file.dart';
+import 'start_command.dart';
 
 /// Prints JSON status of the recorded flutter app + liveness check.
 class StatusCommand extends DowelCommand {
@@ -57,14 +58,19 @@ class StatusCommand extends DowelCommand {
     );
     if (state['booting'] == true) {
       ctx.output.warning(
-        alive
-            ? 'flutter run is alive but its start did not finish recording: no '
+        !alive
+            ? 'The start did not finish recording and its flutter run is gone. '
+                  'Read `dowel logs` for the reason; `dowel start` clears this '
+                  'session and starts again.'
+            : await StartCommand.isAbandonedCdpStart(state)
+            ? 'The start was cut short and its process (pid '
+                  '${state['starterPid']}) is gone, so nothing finishes this '
+                  'session: that process was the one to open Chrome. '
+                  '`dowel start` clears this session and starts again.'
+            : 'flutter run is alive but its start did not finish recording: no '
                   'vmServiceUri yet. While it builds, wait and run '
                   '`dowel status` again; once the build is done, the next '
-                  'connected command reads the URI from the session log.'
-            : 'The start did not finish recording and its flutter run is gone. '
-                  'Read `dowel logs` for the reason; `dowel start` clears this '
-                  'session and starts again.',
+                  'connected command reads the URI from the session log.',
       );
     }
     if (foreign != null) ctx.output.warning(foreign);
