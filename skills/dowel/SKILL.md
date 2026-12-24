@@ -1,7 +1,7 @@
 ---
 name: dowel
 description: "Start, hot reload and inspect a running Flutter app from an agent with dowel's `dowel_*` MCP tools and `./bin/dowel` CLI."
-version: 0.0.9
+version: 0.0.10
 when_to_use: "Use when running, reloading or evaluating in a Flutter app through dowel, installing a dowel plugin, or fixing dowel MCP wiring or session errors."
 ---
 
