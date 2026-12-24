@@ -304,8 +304,9 @@ void main() {
       );
     });
 
+    // `debugHomeOverride` stays set in every group that runs `start`: a start
+    // that outlives its failed test would record its session in `~/.dowel`.
     tearDown(() async {
-      StateFile.debugHomeOverride = null;
       StartCommand.cdpProcessRunner = Process.run;
       StartCommand.cdpProcessStarter = (exec, args, {workingDirectory, mode}) =>
           Process.start(
@@ -2350,7 +2351,6 @@ void main() {
       });
 
       tearDown(() async {
-        StateFile.debugHomeOverride = null;
         StateFile.debugProjectRootOverride = null;
         StartCommand.cdpFifoMaker = null;
         StartCommand.cdpProcessStarter =
@@ -2492,7 +2492,6 @@ void main() {
     });
 
     tearDown(() {
-      StateFile.debugHomeOverride = null;
       StateFile.debugProjectRootOverride = null;
       StateFile.pathOverride = null;
       StartCommand.startEnvironment = Platform.environment;
