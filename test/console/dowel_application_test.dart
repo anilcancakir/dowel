@@ -327,12 +327,20 @@ void main() {
 
         expect(result.code, 75);
         expect(result.err, contains('has no vmServiceUri yet'));
+        expect(result.err, contains('dowel status'));
+        expect(
+          result.err,
+          isNot(contains('dowel start')),
+          reason: 'a second start is refused while the first one builds',
+        );
       });
 
       test('exits 1 when the recorded app is gone', () async {
         final result = await dispatchWithPid(999999);
 
         expect(result.code, 1);
+        expect(result.err, contains('is gone'));
+        expect(result.err, contains('dowel start'));
       });
     });
 

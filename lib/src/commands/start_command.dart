@@ -11,9 +11,11 @@ import '../console/command_boot.dart';
 import '../console/pid_parser.dart';
 import '../console/process_alive.dart';
 import '../console/shell_quote.dart';
+import '../state/start_lock.dart';
 import '../state/state_file.dart';
 import '../state/vm_service_log.dart';
 import 'helpers/process_group_reaper.dart';
+import 'stop_command.dart';
 
 /// Signature for [Process.start] test seam. Mirrors the upstream subset
 /// [StartCommand] needs. The [mode] parameter is nullable so test fakes can
@@ -92,6 +94,10 @@ Future<Process> _defaultProcessStart(
 /// Spawns `flutter run -d <device>` detached, scrapes the VM Service URI
 /// from stdout, writes `~/.dowel/state.json` for downstream consumers.
 ///
+/// Refuses while this project's own session is live (exit 1) or building
+/// ([DowelCommand.exitTryAgain]), and clears a session whose app is gone
+/// first. A [StartLock] covers the time until the new session is recorded.
+///
 /// Supports `--device` flag (default `chrome`). For non-chrome targets the
 /// `--web-port` flag is omitted (flutter rejects it on desktop/mobile).
 /// URI scrape regex matches both web and desktop/mobile stdout formats:
@@ -113,18 +119,19 @@ Future<Process> _defaultProcessStart(
 ///    `--web-experimental-hot-reload` on an SDK older than 3.48.0 (see
 ///    [passesWebHotReloadFlag]); the chrome target is remapped silently
 ///    because it would auto-launch its own conflicting Chrome.
-/// 7. Waits for the web-server log line "is being served at" so the URL
+/// 7. Writes the booting record, with `chromePid`, `cdpPort` and
+///    `tmpProfileDir` so [StopCommand] can reap Chrome on teardown.
+/// 8. Waits for the web-server log line "is being served at" so the URL
 ///    is bound before any client attempts to connect. A `flutter run` that
 ///    exits first fails the start at once with the first lines of its log.
-/// 8. Navigates the pre-launched Chrome to the served URL via CDP
+/// 9. Navigates the pre-launched Chrome to the served URL via CDP
 ///    Page.navigate. DWDS only emits "Debug service listening on ..."
 ///    AFTER a debugger client connects, so the navigate must happen
 ///    BEFORE the VM Service scrape; scraping first would deadlock the
 ///    handshake (see commit 871d0a7).
-/// 9. Scrapes the VM Service URI from the flutter run log (DWDS prints
-///    the "Debug service listening on ..." line once Chrome connected).
-/// 10. Writes `chromePid`, `cdpPort`, and `tmpProfileDir` to the state file
-///    so [StopCommand] can reap Chrome on teardown.
+/// 10. Scrapes the VM Service URI from the flutter run log (DWDS prints
+///    the "Debug service listening on ..." line once Chrome connected) and
+///    completes the record.
 ///
 /// D6 Chrome reaper (POSIX, chrome target only) defers to V1.x; V1 ships
 /// the basic spawn + URI scrape + state.json write.
@@ -218,8 +225,8 @@ final class StartCommand extends DowelCommand {
   @visibleForTesting
   static Duration cdpReapGrace = const Duration(seconds: 5);
 
-  /// Test seam: liveness check for the `flutter run` pid when the plain
-  /// branch's scrape times out (default [processAlive]).
+  /// Test seam: liveness check for a `flutter run` pid, the one an existing
+  /// session records and the one this start spawned (default [processAlive]).
   @visibleForTesting
   static bool Function(int pid) startIsAlive = processAlive;
 
@@ -344,6 +351,9 @@ final class StartCommand extends DowelCommand {
       if (webExperimentalHotReload) '--web-experimental-hot-reload',
       '--host-vmservice-port=$vmServicePort',
       if (!ddsOn) '--no-dds',
+      // Flutter prints `ready` after each key it handled, which is how
+      // `reload` and `hot-restart` know when to read the verdict.
+      '--report-ready',
       if (profileStatic &&
           !browserDevices.contains(device) &&
           !extra.contains('--profile'))
@@ -386,6 +396,15 @@ final class StartCommand extends DowelCommand {
       // "nothing to carry"; an empty list would be a value it has to decide
       // what to do with.
       if (flutterArgs.isNotEmpty) 'flutterArgs': flutterArgs,
+      // The caller's arguments follow `--report-ready` in the argv and the
+      // last occurrence of a flag wins, so one of them can switch it off.
+      'reportReady':
+          flutterArgs.lastWhere(
+            (String arg) =>
+                arg == '--report-ready' || arg == '--no-report-ready',
+            orElse: () => '--report-ready',
+          ) ==
+          '--report-ready',
       'pid': pid,
       'stdinPipe': stdinPipe,
       'stdinHolderPid': stdinHolderPid,
@@ -489,21 +508,161 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    if (resolvedCdpPort != null) {
-      return await _handleCdpBranch(
+    // 3. From here to the booting record another `start` could not see this
+    //    one, so the lock stands in for the record. Each branch releases it
+    //    once the record is written; the `finally` covers every earlier exit.
+    final StartLock? lock = await StartLock.tryAcquire(_logDir());
+    if (lock == null) {
+      ctx.output.warning(
+        'Another `dowel start` for this project is launching the app; nothing '
+        'was started. Run `dowel status` in a few seconds to follow it.',
+      );
+      return DowelCommand.exitTryAgain;
+    }
+    try {
+      final int? refusal = await _refuseOrClearSession(ctx);
+      if (refusal != null) return refusal;
+
+      if (resolvedCdpPort != null) {
+        return await _handleCdpBranch(
+          ctx: ctx,
+          lock: lock,
+          device: resolvedDevice,
+          webPort: resolvedWebPort,
+          vmServicePort: resolvedVmServicePort,
+          ddsOn: ddsOn,
+          profileStatic: resolvedProfileStatic,
+          cdpPort: resolvedCdpPort,
+          scrapeTimeout: resolvedTimeout,
+          extraFlutterArgs: resolvedFlutterArgs,
+        );
+      }
+      return await _handlePlainBranch(
         ctx: ctx,
+        lock: lock,
         device: resolvedDevice,
         webPort: resolvedWebPort,
         vmServicePort: resolvedVmServicePort,
         ddsOn: ddsOn,
         profileStatic: resolvedProfileStatic,
-        cdpPort: resolvedCdpPort,
         scrapeTimeout: resolvedTimeout,
         extraFlutterArgs: resolvedFlutterArgs,
       );
+    } finally {
+      await lock.release();
+    }
+  }
+
+  /// Returns the exit code to stop with when this project's session is live,
+  /// or null when the way is clear, after clearing a session whose app is
+  /// gone.
+  ///
+  /// A second start used to truncate the live log and replace the FIFO and
+  /// the record, leaving the first app running with nothing able to find it.
+  Future<int?> _refuseOrClearSession(DowelContext ctx) async {
+    final Map<String, dynamic>? state = await _ownSession();
+    if (state == null) return null;
+
+    final Object? pid = state['pid'];
+    if (pid is! int || !await _isSessionAlive(pid, state)) {
+      ctx.output.info(
+        'The recorded flutter run (pid $pid) is gone; clearing its session '
+        'first.',
+      );
+      final int cleared = await StopCommand().tearDown(ctx, state);
+      return cleared == 0 ? null : cleared;
     }
 
-    final isChromeTarget = resolvedDevice == 'chrome';
+    // A start cut short by its caller leaves `booting` set after the app is
+    // up. The log tells, and without it a caller that retries on 75 would
+    // retry for good.
+    final bool building =
+        state['booting'] == true &&
+        vmServiceUriFromLog(File('${_logDir()}/flutter-dev.log')) == null;
+    if (building) {
+      ctx.output.warning(
+        'flutter run (pid $pid) is still building; nothing was started. Run '
+        '`dowel status` to follow it, or `dowel stop` to give up on it.',
+      );
+      return DowelCommand.exitTryAgain;
+    }
+    ctx.output.error(
+      'This project already has a running app (flutter run pid $pid, device '
+      '${state['device']}); nothing was started. Run `dowel hot-restart` to '
+      'load new code, `dowel restart` to relaunch it, or `dowel stop` to end '
+      'it.',
+    );
+    return 1;
+  }
+
+  /// This project's own session (or the one the caller named), or null when
+  /// there is none. Unlike [StateFile.read] it never falls back to the shared
+  /// pointer, which describes whichever project started last. A record that is
+  /// not JSON reads as absent, as it does there.
+  Future<Map<String, dynamic>?> _ownSession() async {
+    try {
+      final Object? record = jsonDecode(
+        await File(StateFile.path).readAsString(),
+      );
+      return record is Map<String, dynamic> ? record : null;
+    } on PathNotFoundException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Whether [pid] is alive and still the process [state] recorded.
+  ///
+  /// True when its age cannot be read: a wrong refusal costs one `stop`, a
+  /// wrong "gone" replaces a live session.
+  Future<bool> _isSessionAlive(int pid, Map<String, dynamic> state) async {
+    if (pid <= 1 || !startIsAlive(pid)) return false;
+    final DateTime? recorded = StopCommand.recordedAt(state);
+    if (recorded == null) return true;
+    try {
+      return !await _reaper().startedAfter(pid, recorded);
+    } on ProcessException {
+      return true;
+    } on FormatException {
+      return true;
+    }
+  }
+
+  /// Whether this project's session still records [pid]. A `stop` or a
+  /// `restart` from elsewhere can take it while a start waits, and what is on
+  /// disk then belongs to another app.
+  Future<bool> _stillRecords(int pid) async =>
+      (await _ownSession())?['pid'] == pid;
+
+  ProcessGroupReaper _reaper() {
+    return ProcessGroupReaper(
+      kill: (int pid, ProcessSignal signal) => cdpKillPid(pid, signal),
+      run: (String executable, List<String> arguments) =>
+          cdpProcessRunner(executable, arguments),
+      isPortFree: cdpPortProbe,
+      grace: cdpReapGrace,
+    );
+  }
+
+  static String _replacedMessage(int childPid) =>
+      'The session of flutter run (pid $childPid) was stopped or replaced '
+      'while it was starting. Run `dowel status` to see what runs now.';
+
+  /// Handles a start without `--cdp-port`: spawn, record, scrape, complete
+  /// the record. Releases [lock] once the booting record is written.
+  Future<int> _handlePlainBranch({
+    required DowelContext ctx,
+    required StartLock lock,
+    required String device,
+    required int webPort,
+    required int vmServicePort,
+    required bool ddsOn,
+    required bool profileStatic,
+    required int scrapeTimeout,
+    required List<String> extraFlutterArgs,
+  }) async {
+    final isChromeTarget = device == 'chrome';
     final logFile = File('${_logDir()}/flutter-dev.log');
     await logFile.parent.create(recursive: true);
     await logFile.writeAsString('');
@@ -512,13 +671,13 @@ final class StartCommand extends DowelCommand {
     await _ensureFifo(fifoPath);
 
     final argv = flutterArgsFor(
-      device: resolvedDevice,
-      webPort: resolvedWebPort,
-      vmServicePort: resolvedVmServicePort,
+      device: device,
+      webPort: webPort,
+      vmServicePort: vmServicePort,
       ddsOn: ddsOn,
       isChromeTarget: isChromeTarget,
-      profileStatic: resolvedProfileStatic,
-      extra: resolvedFlutterArgs,
+      profileStatic: profileStatic,
+      extra: extraFlutterArgs,
     );
 
     final process = await _spawnFlutterWrapper(
@@ -543,36 +702,42 @@ final class StartCommand extends DowelCommand {
       pid: childPid,
       stdinPipe: fifoPath,
       stdinHolderPid: holderPid,
-      webPort: resolvedWebPort,
-      vmServicePort: resolvedVmServicePort,
-      profileStatic: resolvedProfileStatic,
-      device: resolvedDevice,
+      webPort: webPort,
+      vmServicePort: vmServicePort,
+      profileStatic: profileStatic,
+      device: device,
       chromePid: null,
       tmpProfileDir: null,
       cdpPort: null,
-      flutterArgs: resolvedFlutterArgs,
+      flutterArgs: extraFlutterArgs,
     );
     await StateFile.write(booting);
+    await lock.release();
 
     final String vmServiceUri;
     try {
-      vmServiceUri = await _runVmServiceScrape(logFile, resolvedTimeout);
+      vmServiceUri = await _runVmServiceScrape(logFile, scrapeTimeout);
     } on TimeoutException {
       return _reportScrapeTimeout(
         ctx,
         childPid: childPid,
         holderPid: holderPid,
         fifoPath: fifoPath,
-        timeoutSeconds: resolvedTimeout,
+        timeoutSeconds: scrapeTimeout,
         logFile: logFile,
       );
     }
 
+    // A replacement session logs to the same file, so the URI can be its own.
+    if (!await _stillRecords(childPid)) {
+      ctx.output.error(_replacedMessage(childPid));
+      return 1;
+    }
     await StateFile.write(readyState(booting, vmServiceUri: vmServiceUri));
 
     _warnIfVmServicePortIgnored(
       ctx,
-      requestedPort: resolvedVmServicePort,
+      requestedPort: vmServicePort,
       vmServiceUri: vmServiceUri,
     );
     ctx.output.success('flutter run pid=$childPid');
@@ -602,6 +767,10 @@ final class StartCommand extends DowelCommand {
     required File logFile,
   }) async {
     if (!startIsAlive(childPid)) {
+      if (!await _stillRecords(childPid)) {
+        ctx.output.error(_replacedMessage(childPid));
+        return 1;
+      }
       cdpKillPid(holderPid);
       final File fifo = File(fifoPath);
       if (fifo.existsSync()) await fifo.delete();
@@ -622,11 +791,13 @@ final class StartCommand extends DowelCommand {
     return DowelCommand.exitTryAgain;
   }
 
-  /// Handles the `--cdp-port=N` branch: validate, pre-launch Chrome,
-  /// run flutter on web-server, scrape VM Service URI, navigate Chrome,
-  /// write state.
+  /// Handles the `--cdp-port=N` branch: validate, pre-launch Chrome, run
+  /// flutter on web-server, record the session, navigate Chrome, scrape the
+  /// VM Service URI, complete the record. Releases [lock] once the booting
+  /// record is written.
   Future<int> _handleCdpBranch({
     required DowelContext ctx,
+    required StartLock lock,
     required String device,
     required int webPort,
     required int vmServicePort,
@@ -785,6 +956,7 @@ final class StartCommand extends DowelCommand {
     Process? flutterProcess;
     int? holderPid;
     int? childPid;
+    bool recorded = false;
     try {
       // 8. Prepare the log file + FIFO. Inside the try so a failure here still
       //    reaps the already-launched Chrome + tmp profile dir.
@@ -808,20 +980,9 @@ final class StartCommand extends DowelCommand {
         );
       }
 
-      // 10. Wait for the web server to be ready (look for "is being served at"
-      //     line in the log), then navigate Chrome FIRST so the debug service
-      //     has a client to emit the VM Service URI to. Scraping the URI before
-      //     navigation deadlocks: -d web-server only emits "Debug service
-      //     listening on ws://..." AFTER a debugger client connects.
-      await _runWebServerReadyWait(
-        logFile,
-        scrapeTimeout,
-        flutterPid: childPid,
-      );
-      await cdpChromeNavigator(cdpPort, 'http://localhost:$webPort/');
-
-      // 11. Record the session BEFORE the scrape, so a caller that gives up
-      //     during it still has the Chrome pid to reap and the FIFO to drive.
+      // 10. Record the session BEFORE the waits. The web compile is the longest
+      //     of them, so a caller that gives up during it still has the pids to
+      //     reap, and a second start sees this one.
       final Map<String, dynamic> booting = bootingState(
         pid: childPid,
         stdinPipe: fifoPath,
@@ -836,11 +997,28 @@ final class StartCommand extends DowelCommand {
         flutterArgs: extraFlutterArgs,
       );
       await StateFile.write(booting);
+      recorded = true;
+      await lock.release();
+
+      // 11. Wait for the web server to be ready (look for "is being served at"
+      //     line in the log), then navigate Chrome FIRST so the debug service
+      //     has a client to emit the VM Service URI to. Scraping the URI before
+      //     navigation deadlocks: -d web-server only emits "Debug service
+      //     listening on ws://..." AFTER a debugger client connects.
+      await _runWebServerReadyWait(
+        logFile,
+        scrapeTimeout,
+        flutterPid: childPid,
+      );
+      await cdpChromeNavigator(cdpPort, 'http://localhost:$webPort/');
 
       // 12. NOW scrape the VM Service URI emitted by DWDS once Chrome
-      //     connected, and complete the record.
+      //     connected, and complete the record, unless a replacement session
+      //     (which logs to the same file) took it meanwhile.
       final vmServiceUri = await _runVmServiceScrape(logFile, scrapeTimeout);
-
+      if (!await _stillRecords(childPid)) {
+        throw StateError(_replacedMessage(childPid));
+      }
       await StateFile.write(readyState(booting, vmServiceUri: vmServiceUri));
 
       _warnIfVmServicePortIgnored(
@@ -857,9 +1035,9 @@ final class StartCommand extends DowelCommand {
     } catch (error) {
       // 13. Reap everything launched above so a post-Chrome failure leaks no
       //     Chrome, no flutter web-server, no orphaned frontend_server, no
-      //     FIFO, no tmp profile dir, and holds none of the ports the retry
-      //     that usually follows will bind. The error surfaced to the operator
-      //     is the ORIGINAL throw, never a cleanup error.
+      //     FIFO, no tmp profile dir, no session record, and holds none of the
+      //     ports the retry that usually follows will bind. The error surfaced
+      //     to the operator is the ORIGINAL throw, never a cleanup error.
       // A TimeoutException prints its Duration first; the message already
       // names the deadline.
       final Object reason = error is TimeoutException
@@ -876,6 +1054,7 @@ final class StartCommand extends DowelCommand {
         cdpPort: cdpPort,
         fifoPath: fifoPath,
         tmpProfileDir: tmpProfileDir,
+        recorded: recorded,
       );
       return 1;
     }
@@ -892,6 +1071,11 @@ final class StartCommand extends DowelCommand {
   /// Anything left behind is a warning; the file cleanup that follows is
   /// individually guarded so a missing FIFO or a locked profile dir never
   /// replaces the original error surfaced upstream.
+  ///
+  /// With [recorded] the session goes last, under two exceptions: a session
+  /// that another start has replaced since keeps its record, FIFO and profile
+  /// dir, and a flutter tool that outlived SIGKILL keeps its record, as it
+  /// does under `stop`, so it can still be found.
   Future<void> _reapAfterCdpFailure({
     required DowelContext ctx,
     required Process? flutterProcess,
@@ -902,14 +1086,10 @@ final class StartCommand extends DowelCommand {
     required int cdpPort,
     required String fifoPath,
     required String tmpProfileDir,
+    required bool recorded,
   }) async {
-    final ProcessGroupReaper reaper = ProcessGroupReaper(
-      kill: (int pid, ProcessSignal signal) => cdpKillPid(pid, signal),
-      run: (String executable, List<String> arguments) =>
-          cdpProcessRunner(executable, arguments),
-      isPortFree: cdpPortProbe,
-      grace: cdpReapGrace,
-    );
+    final ProcessGroupReaper reaper = _reaper();
+    bool flutterSurvived = false;
 
     // 1. The flutter tool's group. Without the captured PIDs the wrapper
     //    shell is the only handle, and it shares the same group while alive.
@@ -920,6 +1100,7 @@ final class StartCommand extends DowelCommand {
         ports: <int>[webPort],
       );
       _warnUnreaped(ctx, 'flutter run pid=$flutterPid', flutter);
+      flutterSurvived = flutter.outcome == ReapOutcome.survived;
       // The holder dies with the group; only a pid-only reap misses it.
       if (flutter.pgid == null && holderPid != null) {
         cdpKillPid(holderPid, ProcessSignal.sigterm);
@@ -933,7 +1114,8 @@ final class StartCommand extends DowelCommand {
     );
     _warnUnreaped(ctx, 'Chrome pid=${chromeProcess.pid}', chrome);
 
-    // 3. Delete the FIFO file.
+    // 3. Delete the FIFO file, unless it is a replacement session's by now.
+    if (recorded && childPid != null && !await _stillRecords(childPid)) return;
     try {
       final fifo = File(fifoPath);
       if (fifo.existsSync()) fifo.deleteSync();
@@ -948,6 +1130,17 @@ final class StartCommand extends DowelCommand {
     } catch (_) {
       // Non-fatal: a stale profile directory is not worth surfacing.
     }
+
+    // 5. Delete the record, last: until then a new start reads it as a dead
+    //    session and clears the same leftovers.
+    if (!recorded) return;
+    if (flutterSurvived) {
+      ctx.output.warning(
+        'The session is kept so `dowel stop` can be run on it.',
+      );
+      return;
+    }
+    await StateFile.delete();
   }
 
   /// Warns about whatever a failure-path reap of [label] left behind.

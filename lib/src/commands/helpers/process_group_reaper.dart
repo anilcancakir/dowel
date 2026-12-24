@@ -175,7 +175,7 @@ final class ProcessGroupReaper {
 
     // 2. A stale session's pid may now belong to anything; its group would be
     //    SIGKILLed along with it.
-    if (startedBy != null && await _startedAfter(pid, startedBy)) {
+    if (startedBy != null && await startedAfter(pid, startedBy)) {
       return const ReapResult(
         outcome: ReapOutcome.exited,
         pgid: null,
@@ -211,17 +211,23 @@ final class ProcessGroupReaper {
     );
   }
 
-  /// Whether [pid] started after [instant]. `etime` rather than `lstart`,
-  /// because it is the same `[[dd-]hh:]mm:ss` on BSD and procps and carries
-  /// no time zone. It has a one second resolution, hence the slack.
-  Future<bool> _startedAfter(int pid, DateTime instant) async {
+  /// Whether [pid] started after [instant], which for a pid recorded at
+  /// [instant] means the number was reused by another process. Sends no
+  /// signal; false for a pid that is gone.
+  ///
+  /// Throws what [reap] catches when it cannot tell: an [io.ProcessException]
+  /// when `ps` cannot run, a [FormatException] when its output is unreadable.
+  Future<bool> startedAfter(int pid, DateTime instant) async {
+    // `etime` rather than `lstart`, because it is the same `[[dd-]hh:]mm:ss`
+    // on BSD and procps and carries no time zone. It has a one second
+    // resolution, hence the slack.
     final io.ProcessResult result = await _run('ps', <String>[
       '-o',
       'etime=',
       '-p',
       '$pid',
     ]);
-    // Gone: the signal that follows reaches nothing.
+    // Gone, so not reused.
     if (result.exitCode != 0) return false;
     final DateTime started = DateTime.now().subtract(
       _parseElapsed((result.stdout as String).trim()),

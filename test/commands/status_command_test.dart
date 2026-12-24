@@ -178,5 +178,40 @@ void main() {
       expect(output.content, contains('"booting":true'));
       expect(output.content, contains('did not finish recording'));
     });
+
+    test('points at `dowel start` once a booting app is gone', () async {
+      await StateFile.write(<String, dynamic>{
+        'pid': 99999999,
+        'vmServiceUri': null,
+        'booting': true,
+        'projectRoot': Directory.current.path,
+      });
+
+      final output = BufferedOutput();
+      await StatusCommand().handle(
+        DowelContext.bare(MapInput(const {}), output),
+      );
+
+      expect(output.content, contains('is gone'));
+      expect(output.content, contains('dowel start'));
+    });
+
+    test('never advises a second start while the app is building', () async {
+      await StateFile.write(<String, dynamic>{
+        'pid': pid,
+        'vmServiceUri': null,
+        'booting': true,
+        'projectRoot': Directory.current.path,
+      });
+
+      final output = BufferedOutput();
+      await StatusCommand().handle(
+        DowelContext.bare(MapInput(const {}), output),
+      );
+
+      expect(output.content, contains('did not finish recording'));
+      expect(output.content, contains('dowel status'));
+      expect(output.content, isNot(contains('dowel start')));
+    });
   });
 }

@@ -36,6 +36,23 @@ void main() {
       expect(args, contains('--dart-define=AI_TEST=1'));
     });
 
+    test('asks Flutter to report when it has handled a key, before the '
+        'caller\'s own arguments', () {
+      final List<String> args = StartCommand.flutterArgsFor(
+        device: 'macos',
+        webPort: 3100,
+        vmServicePort: 8181,
+        ddsOn: false,
+        isChromeTarget: false,
+        extra: <String>['--no-report-ready'],
+      );
+
+      expect(
+        args,
+        containsAllInOrder(<String>['--report-ready', '--no-report-ready']),
+      );
+    });
+
     test('omits the web port when the target is not a browser', () {
       final List<String> args = StartCommand.flutterArgsFor(
         device: 'macos',
@@ -213,6 +230,32 @@ void main() {
 
       expect(state['flutterArgs'], <String>['--dart-define=SCALE=5000']);
     });
+
+    for (final (List<String> flutterArgs, bool expected)
+        in <(List<String>, bool)>[
+          (const <String>[], true),
+          (const <String>['--report-ready'], true),
+          (const <String>['--no-report-ready'], false),
+          (const <String>['--no-report-ready', '--report-ready'], true),
+        ]) {
+      test('records reportReady: $expected for $flutterArgs', () {
+        final Map<String, dynamic> state = StartCommand.bootingState(
+          pid: 1,
+          stdinPipe: '/tmp/fifo',
+          stdinHolderPid: 2,
+          webPort: 3100,
+          vmServicePort: 8181,
+          profileStatic: false,
+          device: 'macos',
+          chromePid: null,
+          tmpProfileDir: null,
+          cdpPort: null,
+          flutterArgs: flutterArgs,
+        );
+
+        expect(state['reportReady'], expected);
+      });
+    }
 
     test('omits the key when there were none, rather than writing an empty '
         'list a reader has to interpret', () {

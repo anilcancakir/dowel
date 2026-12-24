@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dowel/dowel.dart';
@@ -200,6 +201,323 @@ void main() {
         );
       },
     );
+  });
+
+  // A second `start` used to truncate the live log, replace the FIFO and
+  // overwrite the record, leaving the first app running with nothing that
+  // could find it.
+  group('StartCommand over an existing session', () {
+    late Directory tempHome;
+    late List<List<String>> spawned;
+    late List<int> stopSignals;
+
+    File log() => File('${File(StateFile.path).parent.path}/flutter-dev.log');
+    File fifo() => File('${File(StateFile.path).parent.path}/flutter-dev.fifo');
+
+    Future<Map<String, dynamic>> ownRecord() async =>
+        jsonDecode(await File(StateFile.path).readAsString())
+            as Map<String, dynamic>;
+
+    Future<({int code, String content})> startMacos() async {
+      final BufferedOutput output = BufferedOutput();
+      final int code = await StartCommand().handle(
+        DowelContext.bare(
+          MapInput(<String, dynamic>{'device': 'macos', 'timeout': '90'}),
+          output,
+        ),
+      );
+      return (code: code, content: output.content);
+    }
+
+    /// Records a session on [appPid] with a log and a FIFO worth keeping.
+    Future<void> seedSession({
+      required int appPid,
+      DateTime? startedAt,
+      bool booting = false,
+      String logContent = 'keep me',
+    }) async {
+      await StateFile.write(<String, dynamic>{
+        'pid': appPid,
+        'stdinPipe': fifo().path,
+        'vmServiceUri': booting ? null : 'ws://127.0.0.1:8181/tok/ws',
+        'startedAt': (startedAt ?? DateTime.now()).toUtc().toIso8601String(),
+        'device': 'macos',
+        'projectRoot': Directory.current.path,
+        if (booting) 'booting': true,
+      });
+      log().writeAsStringSync(logContent);
+      fifo().writeAsStringSync('first fifo');
+    }
+
+    setUp(() {
+      tempHome = Directory.systemTemp.createTempSync('dowel_second_start_');
+      StateFile.debugHomeOverride = tempHome.path;
+      StateFile.debugProjectRootOverride = Directory.current.path;
+      spawned = <List<String>>[];
+      stopSignals = <int>[];
+      StartCommand.cdpFifoMaker = (String path) async {
+        File(path).writeAsStringSync('new fifo');
+      };
+      StartCommand.cdpProcessStarter =
+          (
+            String executable,
+            List<String> arguments, {
+            String? workingDirectory,
+            ProcessStartMode? mode,
+          }) async {
+            spawned.add(<String>[executable, ...arguments]);
+            return _FakeFlutterProcess(holderPid: 4241, flutterPid: 4242);
+          };
+      StartCommand.cdpVmServiceScraper = (File _) async =>
+          'ws://127.0.0.1:8181/new/ws';
+      StartCommand.cdpKillPid = (int _, [ProcessSignal? _]) => false;
+      StopCommand.stopKillFunction = (int target, ProcessSignal _) {
+        stopSignals.add(target);
+        return false;
+      };
+      StopCommand.stopGracePeriod = Duration.zero;
+    });
+
+    tearDown(() {
+      StateFile.debugHomeOverride = null;
+      StateFile.debugProjectRootOverride = null;
+      StartCommand.cdpFifoMaker = null;
+      StartCommand.cdpProcessRunner = Process.run;
+      StartCommand.cdpProcessStarter =
+          (
+            String executable,
+            List<String> arguments, {
+            String? workingDirectory,
+            ProcessStartMode? mode,
+          }) => Process.start(
+            executable,
+            arguments,
+            workingDirectory: workingDirectory,
+            mode: mode ?? ProcessStartMode.normal,
+          );
+      StartCommand.cdpVmServiceScraper = null;
+      StartCommand.startIsAlive = processAlive;
+      StartCommand.cdpKillPid = Process.killPid;
+      StopCommand.stopKillFunction = Process.killPid;
+      StopCommand.stopGracePeriod = const Duration(seconds: 5);
+      tempHome.deleteSync(recursive: true);
+    });
+
+    test('refuses over a ready session and leaves its log, FIFO and record '
+        'alone', () async {
+      await seedSession(appPid: pid);
+      final Map<String, dynamic> before = await ownRecord();
+
+      final result = await startMacos();
+
+      expect(result.code, 1);
+      expect(log().readAsStringSync(), 'keep me');
+      expect(fifo().readAsStringSync(), 'first fifo');
+      expect(await ownRecord(), before);
+      expect(spawned, isEmpty);
+      expect(stopSignals, isEmpty);
+      expect(
+        result.content,
+        allOf(
+          contains('dowel hot-restart'),
+          contains('dowel restart'),
+          contains('dowel stop'),
+        ),
+      );
+    });
+
+    test('exits 75 over a booting session and leaves it alone', () async {
+      await seedSession(appPid: pid, booting: true);
+      final Map<String, dynamic> before = await ownRecord();
+
+      final result = await startMacos();
+
+      expect(result.code, DowelCommand.exitTryAgain);
+      expect(result.content, contains('still building'));
+      expect(result.content, contains('dowel status'));
+      expect(log().readAsStringSync(), 'keep me');
+      expect(fifo().readAsStringSync(), 'first fifo');
+      expect(await ownRecord(), before);
+      expect(spawned, isEmpty);
+    });
+
+    test('reads a booting record whose log announced the URI as ready, so a '
+        'caller retrying on 75 does not retry for good', () async {
+      await seedSession(
+        appPid: pid,
+        booting: true,
+        logContent:
+            'A Dart VM Service on macOS is available at: '
+            'http://127.0.0.1:8181/abc=/\n',
+      );
+
+      final result = await startMacos();
+
+      expect(result.code, 1);
+      expect(result.content, contains('dowel hot-restart'));
+      expect(spawned, isEmpty);
+    });
+
+    test('clears a dead session, then starts', () async {
+      await seedSession(appPid: 99999999);
+      final File stalePipe = File('${tempHome.path}/stale.fifo')
+        ..writeAsStringSync('');
+      await StateFile.write(<String, dynamic>{
+        ...await ownRecord(),
+        'stdinPipe': stalePipe.path,
+      });
+
+      final result = await startMacos();
+
+      expect(result.code, 0, reason: result.content);
+      expect(stalePipe.existsSync(), isFalse, reason: 'stop cleanup ran');
+      expect(spawned, hasLength(1));
+      expect((await ownRecord())['pid'], 4242);
+    });
+
+    test('reads a pid reused by a newer process as dead and never signals '
+        'it', () async {
+      await seedSession(
+        appPid: pid,
+        startedAt: DateTime.now().subtract(const Duration(days: 30)),
+      );
+
+      final result = await startMacos();
+
+      expect(result.code, 0, reason: result.content);
+      expect(stopSignals, isNot(contains(pid)));
+      expect((await ownRecord())['pid'], 4242);
+    });
+
+    test('refuses when the age of a live pid cannot be read', () async {
+      // Guessing "dead" would replace a session that may be live.
+      await seedSession(appPid: pid);
+      StartCommand.cdpProcessRunner = (
+        String executable,
+        List<String> arguments, {
+        String? workingDirectory,
+        Map<String, String>? environment,
+        bool includeParentEnvironment = true,
+        bool runInShell = false,
+        Encoding? stdoutEncoding,
+        Encoding? stderrEncoding,
+      }) => throw ProcessException(executable, arguments, 'not found', 2);
+
+      final result = await startMacos();
+
+      expect(result.code, 1);
+      expect(spawned, isEmpty);
+    });
+
+    test('ignores the shared pointer: a sibling app never blocks it', () async {
+      final File pointer = File(StateFile.legacyPointerPath)
+        ..createSync(recursive: true);
+      pointer.writeAsStringSync(
+        jsonEncode(<String, dynamic>{
+          'pid': pid,
+          'vmServiceUri': 'ws://127.0.0.1:8181/tok/ws',
+          'startedAt': DateTime.now().toUtc().toIso8601String(),
+          'projectRoot': tempHome.path,
+        }),
+      );
+
+      final result = await startMacos();
+
+      expect(result.code, 0, reason: result.content);
+      expect(stopSignals, isEmpty);
+      expect((await ownRecord())['pid'], 4242);
+    });
+
+    test('two starts at once spawn one app', () async {
+      // Neither has written a record yet, so only the lock keeps them apart.
+      final Completer<void> spawnGate = Completer<void>();
+      StartCommand.cdpProcessStarter =
+          (
+            String executable,
+            List<String> arguments, {
+            String? workingDirectory,
+            ProcessStartMode? mode,
+          }) async {
+            spawned.add(<String>[executable, ...arguments]);
+            await spawnGate.future;
+            return _FakeFlutterProcess(holderPid: 4241, flutterPid: 4242);
+          };
+
+      final List<Future<({int code, String content})>> starts =
+          <Future<({int code, String content})>>[startMacos(), startMacos()];
+      // Either may win; the loser returns while the winner still launches.
+      final refused = await Future.any(starts).timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => (code: -1, content: 'neither start was refused'),
+      );
+      spawnGate.complete();
+      final results = await Future.wait(starts);
+
+      expect(refused.code, DowelCommand.exitTryAgain, reason: refused.content);
+      expect(refused.content, contains('dowel status'));
+      expect(
+        results.map((result) => result.code),
+        unorderedEquals(<int>[0, DowelCommand.exitTryAgain]),
+      );
+      expect(spawned, hasLength(1));
+    });
+
+    test('releases the lock once the booting record is written', () async {
+      final Completer<String> uri = Completer<String>();
+      final Completer<void> scraping = Completer<void>();
+      StartCommand.cdpVmServiceScraper = (File _) {
+        scraping.complete();
+        return uri.future;
+      };
+      StartCommand.startIsAlive = (int appPid) => appPid == 4242;
+
+      final Future<({int code, String content})> first = startMacos();
+      await scraping.future;
+      final second = await startMacos();
+      uri.complete('ws://127.0.0.1:8181/new/ws');
+
+      expect(second.code, DowelCommand.exitTryAgain);
+      expect(
+        second.content,
+        contains('4242'),
+        reason: 'answered from the record, not from the lock',
+      );
+      expect((await first).code, 0);
+    });
+
+    test('a start whose session was replaced while it waited leaves the new '
+        'one alone', () async {
+      // `restart` from another shell stops the building app and starts its
+      // own; the first start wakes up next to a session that is not its own.
+      Future<void> replaceSession() async {
+        await StateFile.write(<String, dynamic>{'pid': 5555, 'booting': true});
+        fifo().writeAsStringSync('theirs');
+      }
+
+      StartCommand.startIsAlive = (int _) => false;
+      StartCommand.cdpVmServiceScraper = (File _) async {
+        await replaceSession();
+        throw TimeoutException('Timed out after 90s');
+      };
+      final timedOut = await startMacos();
+
+      expect(timedOut.code, 1);
+      expect((await ownRecord())['pid'], 5555);
+      expect(fifo().readAsStringSync(), 'theirs');
+
+      // The same, with the URI of the new app found in the shared log.
+      await StateFile.delete();
+      StartCommand.cdpVmServiceScraper = (File _) async {
+        await replaceSession();
+        return 'ws://127.0.0.1:8181/theirs/ws';
+      };
+      final scraped = await startMacos();
+
+      expect(scraped.code, 1);
+      expect(scraped.content, contains('replaced'));
+      expect((await ownRecord())['pid'], 5555);
+      expect((await ownRecord())['booting'], isTrue);
+    });
   });
 }
 

@@ -97,7 +97,17 @@ final class StopCommand extends DowelCommand {
       ctx.output.error(ownership);
       return 1;
     }
+    return tearDown(ctx, state);
+  }
 
+  /// Stops whatever [state] still has running and deletes this project's
+  /// session. Returns 0, or 1 when the app outlived SIGKILL and the session
+  /// was kept.
+  ///
+  /// `start` calls it to clear a session whose app is gone, with no operator
+  /// looking on. So a recorded pid that belongs to a newer process is never
+  /// signalled. The caller answers for [state] being this project's own.
+  Future<int> tearDown(DowelContext ctx, Map<String, dynamic> state) async {
     // 1. flutter run and its whole process group (frontend_server, the web
     //    server, device helpers), waited on so a `start` straight after this
     //    one does not race a port the old tool still holds.
@@ -111,7 +121,7 @@ final class StopCommand extends DowelCommand {
     //    It shares the tool's group, so this only matters when the group could
     //    not be signalled.
     final holderPid = state['stdinHolderPid'] as int?;
-    if (holderPid != null) {
+    if (holderPid != null && !await _isReused(holderPid, state)) {
       try {
         stopKillFunction(holderPid, ProcessSignal.sigterm);
       } catch (_) {
@@ -143,7 +153,7 @@ final class StopCommand extends DowelCommand {
         chromePid,
         state['tmpProfileDir'] as String?,
         state['cdpPort'] as int?,
-        _startedAt(state),
+        recordedAt(state),
       );
     }
 
@@ -203,7 +213,7 @@ final class StopCommand extends DowelCommand {
     final ReapResult result = await _reaper().reap(
       anchor,
       ports: <int>[if (browser && webPort != null) webPort],
-      startedBy: _startedAt(state),
+      startedBy: recordedAt(state),
     );
 
     if (result.pidReused) {
@@ -235,9 +245,24 @@ final class StopCommand extends DowelCommand {
   /// When the session was recorded, which every process it names started
   /// before. Null for a hand-written session without `startedAt`, which the
   /// reaper then takes on trust.
-  DateTime? _startedAt(Map<String, dynamic> state) {
+  static DateTime? recordedAt(Map<String, dynamic> state) {
     final Object? raw = state['startedAt'];
     return raw is String ? DateTime.tryParse(raw) : null;
+  }
+
+  /// Whether [pid], recorded in [state], now belongs to a newer process.
+  /// False when that cannot be told, the same trade [ProcessGroupReaper.reap]
+  /// makes: one SIGTERM to one recorded pid.
+  Future<bool> _isReused(int pid, Map<String, dynamic> state) async {
+    final DateTime? recorded = recordedAt(state);
+    if (recorded == null) return false;
+    try {
+      return await _reaper().startedAfter(pid, recorded);
+    } on ProcessException {
+      return false;
+    } on FormatException {
+      return false;
+    }
   }
 
   void _warnUnverified(
@@ -389,8 +414,12 @@ final class StopCommand extends DowelCommand {
     _warnBoundPorts(ctx, result);
 
     // 2. Best-effort delete of the tmp profile dir. Missing directories and
-    //    permission errors are non-fatal.
-    if (tmpProfileDir != null && tmpProfileDir.isNotEmpty) {
+    //    permission errors are non-fatal. The dir is named after the CDP
+    //    port, so a port that is still bound can mean another session's Chrome
+    //    runs on it.
+    if (tmpProfileDir != null &&
+        tmpProfileDir.isNotEmpty &&
+        result.boundPorts.isEmpty) {
       try {
         final dir = Directory(tmpProfileDir);
         if (dir.existsSync()) {

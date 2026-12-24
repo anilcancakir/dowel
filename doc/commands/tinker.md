@@ -131,8 +131,7 @@ Only the chrome device evaluates on the web. `start --cdp-port` runs Flutter on
 device has no `evaluate` (no browser tab is attached as a debug connection), so
 `tinker` prints `evaluate is not available on a web-server session` with the way out
 (`tinker --eval` then exits `1`; the REPL prints it and returns to the prompt). Run
-`dowel stop` first (a second `start` replaces the session record without stopping the
-running app), then `dowel start --device=chrome` without `--cdp-port`, which evaluates normally, at the cost of the commands that need the CDP port
+`dowel stop` first (`start` refuses while the app is running), then `dowel start --device=chrome` without `--cdp-port`, which evaluates normally, at the cost of the commands that need the CDP port
 (`tapir:resize_viewport`, `tapir:device_profile`).
 
 ---

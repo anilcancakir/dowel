@@ -164,17 +164,17 @@ final class DowelApplication {
       }
     }
     if (wsUri == null) {
+      final Object? pid = state['pid'];
+      final bool alive = pid is int && processAlive(pid);
       output.error(
         'The session has no vmServiceUri yet and the log has not announced '
-        'one. The app may still be building: run `dowel status` and retry, '
-        'or `dowel start` again if it is not.',
+        'one. ${alive ? 'The app may still be building: run `dowel status`, '
+                  'wait, then retry this command.' : 'Its flutter run is gone: '
+                  'read `dowel logs` for the reason, then run `dowel start`.'}',
       );
       // A live app mid-build is the retry `start` pointed the caller at when
       // it timed out with the same exit code; anything else is a failure.
-      final Object? pid = state['pid'];
-      final bool building =
-          state['booting'] == true && pid is int && processAlive(pid);
-      return building ? DowelCommand.exitTryAgain : 1;
+      return alive && state['booting'] == true ? DowelCommand.exitTryAgain : 1;
     }
     final vmClient = VmServiceClient(wsUri);
     try {

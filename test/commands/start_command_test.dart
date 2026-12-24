@@ -646,6 +646,7 @@ void main() {
       expect(shPayload, contains('-d web-server'));
       expect(shPayload, contains('--web-experimental-hot-reload'));
       expect(shPayload, contains('--host-vmservice-port=8181'));
+      expect(shPayload, contains('--report-ready'));
 
       // 3. State file written; vmServicePort defaults to 8181.
       final state = await StateFile.read();
@@ -658,6 +659,7 @@ void main() {
       );
       expect(state['vmServiceUri'], 'ws://127.0.0.1:8181/abc/ws');
       expect(state['vmServicePort'], 8181);
+      expect(state['reportReady'], isTrue);
 
       // 4. Page.navigate was sent.
       expect(navigateCalls, hasLength(1));
@@ -1772,6 +1774,168 @@ void main() {
         ]),
       );
       expect(groupOf, isEmpty, reason: 'nothing may outlive the failed start');
+    });
+
+    group('session record', () {
+      late List<(int, ProcessSignal)> signals;
+
+      Future<({int code, String content})> startCdp() async {
+        final output = BufferedOutput();
+        final code = await StartCommand().handle(
+          DowelContext.bare(
+            MapInput(<String, dynamic>{'device': 'chrome', 'cdp-port': '9223'}),
+            output,
+          ),
+        );
+        return (code: code, content: output.content);
+      }
+
+      setUp(() {
+        signals = <(int, ProcessSignal)>[];
+        StartCommand.cdpTmpProfileDirRoot = tempProfileRoot.path;
+        StartCommand.cdpProcessRunner = _fakeProcessRunner(
+          flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
+        );
+        StartCommand.cdpChromeBinaryResolver = (_) => '/fake/chrome';
+        StartCommand.cdpPortProbe = (_) async => true;
+        StartCommand.cdpProcessStarter =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) async {
+              if (exec == '/fake/chrome') return _SpyProcess(pid: 7777);
+              return _FakeFlutterProcess(holderPid: 100, flutterPid: 200);
+            };
+        StartCommand.cdpChromeProber = (port, timeout) async {};
+        StartCommand.cdpChromeNavigator = (port, url) async {};
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {};
+        StartCommand.cdpVmServiceScraper = (_) async =>
+            'ws://127.0.0.1:8181/abc/ws';
+        StartCommand.cdpFifoMaker = (path) async {
+          File(path).writeAsStringSync('');
+        };
+        StartCommand.cdpKillPid = (pid, [signal = ProcessSignal.sigterm]) {
+          signals.add((pid, signal));
+          return true;
+        };
+      });
+
+      test('exists before the web-server wait returns', () async {
+        // The web compile is the longest wait of this branch. A caller that
+        // gave up during it left Chrome and flutter running, unrecorded.
+        Map<String, dynamic>? duringWait;
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          duringWait = await StateFile.read();
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 0, reason: result.content);
+        expect(duringWait, isNotNull);
+        expect(duringWait!['booting'], isTrue);
+        expect(duringWait!['pid'], 200);
+        expect(duringWait!['chromePid'], 7777);
+        expect(duringWait!['cdpPort'], 9223);
+        expect((await StateFile.read())!.containsKey('booting'), isFalse);
+      });
+
+      test('is deleted when the start fails', () async {
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          throw StateError('Timed out after 90s');
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 1);
+        expect(File(StateFile.path).existsSync(), isFalse);
+        expect(await StateFile.read(), isNull);
+      });
+
+      test('is kept when the failed flutter run outlives SIGKILL', () async {
+        // Deleting it would leave a live app no `stop` can find.
+        StartCommand.cdpReapGrace = Duration.zero;
+        final CdpProcessRunner versionRunner = _fakeProcessRunner(
+          flutterVersionStdout: '{"frameworkVersion":"3.30.0"}',
+        );
+        StartCommand.cdpProcessRunner =
+            (
+              String exec,
+              List<String> args, {
+              String? workingDirectory,
+              Map<String, String>? environment,
+              bool includeParentEnvironment = true,
+              bool runInShell = false,
+              Encoding? stdoutEncoding,
+              Encoding? stderrEncoding,
+            }) async {
+              if (exec != 'ps') return versionRunner(exec, args);
+              if (args.contains('stat=') && args.last == '200') {
+                return ProcessResult(0, 0, 'U', '');
+              }
+              return ProcessResult(0, 1, '', '');
+            };
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          throw StateError('Timed out after 90s');
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 1);
+        expect(signals, contains((200, ProcessSignal.sigkill)));
+        expect((await StateFile.read())?['pid'], 200);
+        expect(result.content, contains('dowel stop'));
+      });
+
+      test('of a session that replaced this one survives the failure cleanup, '
+          'with its FIFO and profile dir', () async {
+        final fifo = File(
+          '${File(StateFile.path).parent.path}/flutter-dev.fifo',
+        );
+        final profile = Directory('${tempProfileRoot.path}/dowel-chrome-9223');
+        StartCommand.cdpWebServerReadyWaiter = (_, _) async {
+          await StateFile.write(<String, dynamic>{'pid': 5555});
+          fifo.writeAsStringSync('theirs');
+          profile.createSync();
+          throw StateError('flutter run exited');
+        };
+
+        final result = await startCdp();
+
+        expect(result.code, 1);
+        expect((await StateFile.read())?['pid'], 5555);
+        expect(fifo.readAsStringSync(), 'theirs');
+        expect(profile.existsSync(), isTrue);
+      });
+
+      test(
+        'of a live app refuses the start before Chrome is launched',
+        () async {
+          var spawns = 0;
+          StartCommand.cdpProcessStarter =
+              (
+                String exec,
+                List<String> args, {
+                String? workingDirectory,
+                ProcessStartMode? mode,
+              }) async {
+                spawns++;
+                return _NoopProcess();
+              };
+          StartCommand.startIsAlive = (_) => true;
+          await StateFile.write(<String, dynamic>{
+            'pid': 4242,
+            'vmServiceUri': 'ws://127.0.0.1:8181/abc/ws',
+          });
+
+          final result = await startCdp();
+
+          expect(result.code, 1);
+          expect(result.content, contains('dowel restart'));
+          expect(spawns, 0);
+        },
+      );
     });
 
     test(

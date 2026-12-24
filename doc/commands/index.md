@@ -55,6 +55,17 @@ All of them are also surfaced as MCP tools. Together with `list`, `doctor` and `
 | `reload` | Hot reload the running app (sends `r` to flutter run's stdin). State preserved. | none | dowel_reload |
 | `hot-restart` | Hot restart the running app (sends `R` to flutter run's stdin). Drops Dart state, keeps process. | none | dowel_hot_restart |
 
+`reload` and `hot-restart` wait for Flutter's answer in the session log, for at most 40 seconds, and exit with it:
+
+| Exit | Meaning |
+|:---|:---|
+| 0 | Flutter printed its `Reloaded` or `Restarted` line and no failure after it. The line is printed. |
+| 1 | The app does not run the new code: Flutter rejected the change, no browser is connected, `flutter run` is gone, or another `start` replaced the session. What Flutter logged after the key is printed. A profile build is refused before the key is sent, because Flutter ignores both keys there: use `restart`. A session of another project is refused too. |
+| 2 | No session, or the session has no FIFO. |
+| 75 | No answer in time, or Flutter was still busy with an earlier key. The outcome is unknown: read `logs`, then run the command again. |
+
+`start` passes `--report-ready` to `flutter run`, which makes Flutter print `ready` after each key it handled, and records that as `reportReady` in the session. The answer is read at that line, because on a device Flutter prints `Restarted application` before it says that a restart failed. A session without `reportReady: true` (started by an older dowel, or with `--flutter-arg=--no-report-ready`) has no such line, so there the command waits 0.8 seconds after the success line for a failure to follow.
+
 <a name="scaffolding"></a>
 ## Scaffolding
 
