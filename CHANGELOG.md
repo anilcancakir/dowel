@@ -8,6 +8,8 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-25
+
 ### Fixed
 
 - **`stop` no longer leaves the compiled app behind in the temp directory.** `flutter run` deletes the files it synced to the app (`main.dart.dill` and `build/`, 71 MB for an empty app) only when it quits on `q`; `stop` went straight to `SIGTERM`, so every stopped `flutter-tester` session left them in `$TMPDIR` and every sandboxed macOS app in its container. `stop`, and with it `restart`, now writes `q` first, waits up to 5 seconds for the tool to exit and then stops the process group as before. A browser session, which has no such files, and a session that is still building get no `q`. Directories left by earlier versions are not removed. (`lib/src/commands/stop_command.dart`, `lib/src/commands/reload_command.dart`)
@@ -587,7 +589,8 @@ Both write through `.tmp` + atomic rename; never hand-edit.
 
 ---
 
-[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.2.0...HEAD
+[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.2.1...HEAD
+[1.2.1]: https://github.com/anilcancakir/dowel/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/anilcancakir/dowel/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/anilcancakir/dowel/compare/1.0.5...1.1.0
 [1.0.5]: https://github.com/anilcancakir/dowel/compare/1.0.4...1.0.5
