@@ -35,11 +35,12 @@ dowel keeps mutable state outside the source tree: the session directory `~/.dow
 | `device`, `profile`, `startedAt`, `projectRoot` | Target device, `debug` or `static`, ISO 8601 time, absolute project path. On a `--cdp-port` session `startedAt` moves to the launch of Chrome and `buildStartedAt` keeps the time the build began |
 | `chromePid`, `tmpProfileDir`, `cdpPort` | Set by `start --cdp-port`, null otherwise; `chromePid` is null until the build is done and Chrome is launched on the app |
 | `headless`, `background` | Whether the session runs Chrome without a window or keeps its macOS app from coming to the front; `false` is recorded too. Absent on a session from an older dowel |
+| `sound` | Whether the app was started with sound; `false` is recorded too. Absent on a session from an older dowel, which muted nothing |
 | `flutterArgs` | The `--flutter-arg` values; absent when there were none |
 | `readyAt`, `dds` | When the VM Service URI landed (ISO 8601), and whether `--dds` was on. `start --reuse` reads them. `readyAt` is missing when the start was cut short; a session from an older dowel has neither |
 | `reportReady` | True when `flutter run` got `--report-ready` and so logs `ready` after each key it handled; `reload` and `hot-restart` read the verdict there. Absent on a session from an older dowel |
 
-`restart` stops, then starts again with the prior session's device, `webPort`, `vmServicePort`, `cdpPort`, `flutterArgs`, `profile: static`, `headless` and `background`; an explicit flag wins, and the recorded `headless` and `background` win over `DOWEL_HEADLESS` and `DOWEL_BACKGROUND`. A carried mode the new device cannot take is dropped with a warning. It refuses to go on when `stop` refuses, and a failed relaunch leaves no app, so do not restart blind in a worktree. Over MCP `dowel_restart` takes the same options and an omitted one keeps the prior value: to change the device, `dowel_restart { device }`. Read the file through `dowel_status`, which adds an `alive` probe.
+`restart` stops, then starts again with the prior session's device, `webPort`, `vmServicePort`, `cdpPort`, `flutterArgs`, `profile: static`, `headless`, `background` and `sound`; an explicit flag wins, and the recorded `headless`, `background` and `sound` win over `DOWEL_HEADLESS`, `DOWEL_BACKGROUND` and `DOWEL_SOUND`. A carried mode the new device cannot take is dropped with a warning. It refuses to go on when `stop` refuses, and a failed relaunch leaves no app, so do not restart blind in a worktree. Over MCP `dowel_restart` takes the same options and an omitted one keeps the prior value: to change the device, `dowel_restart { device }`. Read the file through `dowel_status`, which adds an `alive` probe.
 
 ## FIFO model
 

@@ -2782,6 +2782,118 @@ void main() {
       });
     });
 
+    group('sound', () {
+      const String chromeSwitch = '--disable-audio-output';
+      const String browserFlag = '--web-browser-flag=$chromeSwitch';
+
+      /// Runs the real shell payload, with [inherited] as its environment and a
+      /// stand-in `flutter` that says what `DOWEL_MUTED` it got.
+      Future<String> mutedSeenByFlutter([
+        Map<String, String> inherited = const <String, String>{},
+      ]) async {
+        final stubs = Directory('${tempHome.path}/stubs')..createSync();
+        final File tail = File('${stubs.path}/tail')
+          ..writeAsStringSync('#!/bin/sh\nexit 0\n');
+        final File flutter = File('${stubs.path}/flutter')
+          ..writeAsStringSync(
+            '#!/bin/sh\nprintf "%s\\n" "\${DOWEL_MUTED-unset}"\n',
+          );
+        await Process.run('chmod', <String>['755', tail.path, flutter.path]);
+        await Process.run(
+          '/bin/sh',
+          <String>['-c', '${shellPayload()} ; wait'],
+          environment: <String, String>{
+            'PATH': '${stubs.path}:/usr/bin:/bin',
+            ...inherited,
+          },
+        );
+        return File('${File(StateFile.path).parent.path}/flutter-dev.log')
+            .readAsStringSync()
+            .trim();
+      }
+
+      test('a CDP start takes the audio output from its Chrome', () async {
+        final result = await start(<String>['--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), contains(chromeSwitch));
+        expect(chromeArgs().last, 'http://localhost:3100/');
+        expect(shellPayload(), isNot(contains('--web-browser-flag')));
+        expect(await mutedSeenByFlutter(), '1');
+        expect((await StateFile.read())!['sound'], isFalse);
+      });
+
+      test('a plain Chrome start hands the switch to flutter run', () async {
+        final result = await start(<String>[
+          '--flutter-arg=--web-browser-flag=--lang=tr',
+        ]);
+
+        expect(result.code, 0, reason: result.output);
+        expect(shellPayload(), contains(browserFlag));
+        expect(shellPayload(), contains('--web-browser-flag=--lang=tr'));
+        expect((await StateFile.read())!['sound'], isFalse);
+      });
+
+      test(
+        'a web-server without a CDP port opens no browser to mute',
+        () async {
+          final result = await start(<String>['--device=web-server']);
+
+          expect(result.code, 0, reason: result.output);
+          expect(shellPayload(), isNot(contains(chromeSwitch)));
+        },
+      );
+
+      test('a macOS app gets DOWEL_MUTED=1 from flutter run', () async {
+        final result = await start(<String>['--device=macos']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(result.output, isNot(contains('sound')));
+        expect(shellPayload(), isNot(contains(chromeSwitch)));
+        expect(await mutedSeenByFlutter(), '1');
+      });
+
+      for (final (String label, List<String> args, String? variable)
+          in <(String, List<String>, String?)>[
+            ('--sound', <String>['--sound'], null),
+            ('DOWEL_SOUND=1', <String>[], '1'),
+          ]) {
+        test('$label mutes nothing, not even by an inherited '
+            'DOWEL_MUTED', () async {
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_SOUND': ?variable,
+          };
+
+          final plain = await start(args);
+
+          expect(plain.code, 0, reason: plain.output);
+          expect(shellPayload(), isNot(contains(chromeSwitch)));
+          expect(
+            await mutedSeenByFlutter(<String, String>{'DOWEL_MUTED': '1'}),
+            'unset',
+          );
+          expect((await StateFile.read())!['sound'], isTrue);
+
+          spawned.clear();
+          await StateFile.delete();
+          final cdp = await start(<String>[...args, '--cdp-port=9222']);
+
+          expect(cdp.code, 0, reason: cdp.output);
+          expect(chromeArgs(), isNot(contains(chromeSwitch)));
+        });
+      }
+
+      test('--no-sound beats DOWEL_SOUND=1', () async {
+        StartCommand.startEnvironment = <String, String>{'DOWEL_SOUND': '1'};
+
+        final result = await start(<String>['--no-sound', '--cdp-port=9222']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(chromeArgs(), contains(chromeSwitch));
+        expect((await StateFile.read())!['sound'], isFalse);
+      });
+    });
+
     group('start slots', () {
       late Duration defaultWait;
 
@@ -3259,6 +3371,16 @@ void main() {
               <String>['background', 'false', 'true'],
             ),
             (
+              <String>['--sound'],
+              <String>[],
+              <String>['--sound: requested false, the app runs with true'],
+            ),
+            (
+              <String>[],
+              <String>['--sound'],
+              <String>['--sound: requested true, the app runs with false'],
+            ),
+            (
               <String>['--flutter-arg=--flavor=dev'],
               <String>[],
               <String>['flutter-arg', '--flavor=dev', '[]'],
@@ -3308,6 +3430,19 @@ void main() {
           expectRefused(await reuse(<String>['--device=macos']), <String>[key]);
         });
       }
+
+      // An older dowel recorded no `sound` and muted nothing.
+      test('takes a session that never recorded sound as one with '
+          'sound', () async {
+        await startApp(<String>['--device=macos']);
+        rewriteRecord((Map<String, dynamic> state) => state.remove('sound'));
+
+        expectRefused(await reuse(<String>['--device=macos']), <String>[
+          '--sound: requested false, the app runs with true',
+        ]);
+        final result = await reuse(<String>['--device=macos', '--sound']);
+        expect(result.code, 0, reason: result.output);
+      });
 
       test('refuses the session of another project', () async {
         await startApp(<String>['--device=macos']);

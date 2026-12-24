@@ -73,6 +73,8 @@ dart run dowel stop
 
 Two switches keep an agent's run away from your screen: `start --cdp-port=<n> --headless` runs Chrome without a window, and `start --device=macos --background` keeps the app from coming to the front when Flutter attaches to it. `DOWEL_HEADLESS=1` and `DOWEL_BACKGROUND=1` turn them on for every start that can use them. See [start](https://anilcancakir.com/dowel/docs/commands/start.md).
 
+Apps start without sound: Chrome gets no audio output, and a macOS app with tapir mutes itself. `start --sound` or `DOWEL_SOUND=1` turns sound on; iOS simulators and Android emulators are never muted. See [Sound](https://anilcancakir.com/dowel/docs/commands/start.md#sound).
+
 `start --reuse` skips the build when the app already runs with the same settings: it hot restarts it, and refuses with the reason when a setting, a pubspec file, a native source or a define file has changed since the build. See [Reusing a running app](https://anilcancakir.com/dowel/docs/commands/start.md#reuse).
 
 When several agents share a machine, `DOWEL_START_SLOTS=1` makes their starts take turns: a CLI start waits for up to five minutes, an MCP call answers "queued" with exit `75`. See [Queueing starts](https://anilcancakir.com/dowel/docs/commands/start.md#start-slots).

@@ -89,6 +89,8 @@ dowel_tinker { eval: "MyService.instance.state.toString()" }                read
 
 Keep the user's screen free: `dowel_start { cdp-port: "9222", headless: true }` runs Chrome without a window (page 1440 by 757 px; it is a web-server session, so rule 5 applies), and `dowel_start { device: "macos", background: true }` keeps the app from coming to the front when Flutter attaches. Without the CDP port or the macOS device the call exits 1 and starts nothing. `DOWEL_HEADLESS=1` and `DOWEL_BACKGROUND=1` in the environment of the CLI or the MCP server are the defaults and only warn where they cannot apply; an explicit `false` wins. `dowel_restart` keeps both.
 
+Apps start without sound. Pass `sound: true` only when the task has to hear the app; `DOWEL_SOUND=1` in the environment of the CLI or the MCP server makes that the default, and `dowel_restart` keeps the setting. Chrome and a macOS app with tapir are muted; an iOS simulator, an Android emulator, a macOS app without tapir and probably web `speechSynthesis` are not.
+
 Reuse a running app instead of building again: `dowel_start { reuse: true }` with the options of the first start hot restarts it. Exit 1 says why it cannot (a setting, pubspec file, native source or define file changed); then call `dowel_restart`.
 
 Hot reload after an edit: `dowel_reload` exits 0 only when Flutter reloaded. Exit 1 carries what Flutter logged; exit 75 means the outcome is unknown, so read the log and call again. If reload fails (a const constructor change, a build error during reassemble) use `dowel_hot_restart`; if that fails, `dowel_restart`.

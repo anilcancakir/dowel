@@ -68,6 +68,9 @@ import 'package:meta/meta.dart';
 /// - `cdpPort` (int | null, --cdp-port value passed to start; null when CDP not enabled)
 /// - `headless`, `background` (bool, optional): the window modes of `start`,
 ///   recorded `false` too; absent on a session an older dowel started
+/// - `sound` (bool, optional): whether the app was started with sound,
+///   recorded `false` too; absent on a session an older dowel started, which
+///   muted nothing
 /// - `dds` (bool, optional): whether `--dds` was on; absent on a session an
 ///   older dowel started
 final class StateFile {

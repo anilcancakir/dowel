@@ -1368,7 +1368,8 @@ void main() {
     );
   });
 
-  test('dowel_start and dowel_restart take headless and background', () async {
+  test('dowel_start and dowel_restart take headless, background and '
+      'sound', () async {
     final registry = DowelRegistry()
       ..registerAll(<DowelCommand>[
         StartCommand(),
@@ -1382,7 +1383,7 @@ void main() {
 
     for (final tool in (await harness.connection.listTools()).tools) {
       final properties = (tool.inputSchema as Map)['properties'] as Map;
-      for (final name in <String>['headless', 'background']) {
+      for (final name in <String>['headless', 'background', 'sound']) {
         expect(
           (properties[name] as Map?)?['type'],
           'boolean',

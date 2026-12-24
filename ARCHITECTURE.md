@@ -71,11 +71,12 @@ Command dispatch (`dart run dowel <cmd>`):
 
 Start (`start`):
 
-1. `StartCommand.handle` (`lib/src/commands/start_command.dart`) validates the options, resolves `headless` and `background` (flag, then the value `restart` carried, then the environment variable) and takes `StartLock`; without it, exit 75. `RestartCommand` asks `StartCommand.modeRefusal` before its stop half, so a refused flag does not cost the running app.
+1. `StartCommand.handle` (`lib/src/commands/start_command.dart`) validates the options, resolves `headless`, `background` and `sound` (flag, then the value `restart` carried, then the environment variable) and takes `StartLock`; without it, exit 75. `RestartCommand` asks `StartCommand.modeRefusal` before its stop half, so a refused flag does not cost the running app.
 2. `_refuseOrClearSession` reads the project's own session. A live pid (`processAlive`, and `ProcessGroupReaper.startedAfter` against a reused number) refuses with 1, or 75 while booting; a dead one goes through `StopCommand.tearDown`, and so does a booting CDP session whose `starterPid` is gone (`isAbandonedCdpStart`). With `--reuse` a live, ready session goes to `_reuseSession` instead: it compares the settings and build inputs with the record, sends the hot restart through `FlutterKeystroke.send` and takes no start slot.
 3. With `DOWEL_START_SLOTS`, `takeTurn` waits for a slot for at most `StartCommand.queueWait`, then goes on without one. The `McpServer` constructor sets that to zero, which exits 75 instead. The slot is released when `handle` returns. `RestartCommand` takes the turn before its stop half and passes it in, so `handle` takes none.
 4. The plain or the CDP branch prepares the log and FIFO, spawns, writes `bootingState` once the pids are known and releases the lock.
    With `--background` it first writes the `open` script to `open-g/` in the session directory and puts that directory first on the `PATH` of `flutter run`.
+   Without sound, the CDP Chrome gets `--disable-audio-output`, `-d chrome` gets it through `--web-browser-flag`, and the shell exports `DOWEL_MUTED=1` for `flutter run` only; with sound it unsets the variable.
 5. The CDP branch waits for the web server, launches Chrome on the app URL and records `chromePid`. Both branches wait for the VM Service URI and write `readyState`. A failed CDP start reaps both process groups and deletes the record; `SIGINT` and `SIGTERM` take the same reap there, then exit 130 or 143. A plain start that times out keeps the record while `flutter run` is alive.
 
 Plugin install to registry (`plugin:install <name>`):

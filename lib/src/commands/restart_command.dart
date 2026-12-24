@@ -15,9 +15,11 @@ import 'stop_command.dart';
 /// started with would be lost before `StartCommand` runs. `RestartCommand`
 /// reads the prior state first and carries the CDP port, the web port, the
 /// VM Service port, the device, the extra flutter arguments, the profile
-/// build mode and the headless and background modes across. An explicit flag
-/// on the restart invocation always wins over the carried value, and a
-/// carried value wins over `DOWEL_HEADLESS` and `DOWEL_BACKGROUND`.
+/// build mode, the headless and background modes and the sound setting
+/// across. An explicit flag on the restart invocation always wins over the
+/// carried value, and a carried value wins over `DOWEL_HEADLESS`,
+/// `DOWEL_BACKGROUND` and `DOWEL_SOUND`. A session from an older dowel
+/// records no sound setting, so nothing is carried and the default applies.
 ///
 /// Only the CDP port used to survive, and the other three mattered as much:
 /// a restart relaunched on web port 3100, which a sibling worktree usually
@@ -48,6 +50,7 @@ final class RestartCommand extends DowelCommand {
     'device',
     'headless',
     'background',
+    'sound',
     // Whatever the session was started with beyond this command's own flags.
     // A restart that dropped them relaunched the app in a different build
     // configuration from the one that was running, which is the failure this
@@ -140,6 +143,13 @@ final class RestartCommand extends DowelCommand {
           'Keep a macOS app from coming to the front when flutter run '
           'attaches to it. Omit to keep the previous session\'s mode.',
     );
+    parser.addFlag(
+      'sound',
+      defaultsTo: null,
+      negatable: true,
+      help:
+          'Let the app be heard. Omit to keep the previous session\'s setting.',
+    );
     parser.addMultiOption(
       'flutter-arg',
       // See `StartCommand.configure` for why the comma split is off.
@@ -226,6 +236,7 @@ final class RestartCommand extends DowelCommand {
       profileStatic: carried['profileStatic'] as bool?,
       headless: carried['headless'] as bool?,
       background: carried['background'] as bool?,
+      sound: carried['sound'] as bool?,
       // Through `List<String>.from` rather than a cast: the value came back
       // out of JSON, so it is a `List<dynamic>` whatever was written into it.
       flutterArgs: carried['flutterArgs'] == null

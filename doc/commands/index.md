@@ -51,7 +51,7 @@ All of them are also surfaced as MCP tools. Together with `list`, `doctor` and `
 | `stop` | Stop the running flutter app's whole process group, wait until it and its web port are gone, and delete this project's session. | none | dowel_stop |
 | `status` | Print JSON status of the recorded flutter app. | none | dowel_status |
 | `logs` | Print or `--follow` the captured flutter run log. | none | dowel_logs |
-| `restart` | Stop and start the running flutter app; carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg` values, profile build mode and [headless and background modes](start.md#window-modes) across. | none | dowel_restart |
+| `restart` | Stop and start the running flutter app; carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg` values, profile build mode, [headless and background modes](start.md#window-modes) and [sound setting](start.md#sound) across. | none | dowel_restart |
 | `reload` | Hot reload the running app (sends `r` to flutter run's stdin). State preserved. | none | dowel_reload |
 | `hot-restart` | Hot restart the running app (sends `R` to flutter run's stdin). Drops Dart state, keeps process. | none | dowel_hot_restart |
 

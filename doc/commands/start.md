@@ -8,6 +8,7 @@ The `start` command spawns `flutter run` as a detached background process, scrap
 - [Behaviour](#behavior)
 - [Reusing a running app](#reuse)
 - [Runs that stay off your screen](#window-modes)
+- [Sound](#sound)
 - [Queueing starts](#start-slots)
 - [State File](#state-file)
 - [Examples](#examples)
@@ -33,7 +34,7 @@ Launches a Chrome web dev session on port `3100` and asks `flutter run` for VM S
 ```
 dart run dowel start [--device=<target>] [--port=<n>] [--vm-service-port=<n>]
                        [--[no-]dds] [--[no-]profile-static] [--cdp-port=<n>]
-                       [--[no-]headless] [--[no-]background]
+                       [--[no-]headless] [--[no-]background] [--[no-]sound]
                        [--reuse] [--timeout=<n>] [--flutter-arg=<arg>]...
 ```
 
@@ -52,6 +53,7 @@ dart run dowel start [--device=<target>] [--port=<n>] [--vm-service-port=<n>]
 | `--cdp-port` | int | (none) | Chrome DevTools Protocol port. When set, `start` runs Flutter on `-d web-server` and, once the app is served, launches Chrome on it with `--remote-debugging-port=<n>`, recording `chromePid` / `tmpProfileDir` / `cdpPort` in `state.json`. Required for `tapir:resize_viewport` / `tapir:device_profile`. Only valid with `--device=chrome` or `--device=web-server`, and requires Flutter SDK 3.30.0 or newer. A subsequent `restart` preserves this port. The port is probed before the build and again before Chrome launches; if it is already in use you receive a clear error with the `--cdp-port` hint instead of a misleading "Is Chrome installed?" message. |
 | `--headless` | flag | `false` | Run the Chrome of `--cdp-port` without a window. Needs `--cdp-port`. The page is 1440 by 757 px. Default `true` with `DOWEL_HEADLESS=1`. See [Runs that stay off your screen](#window-modes). |
 | `--background` | flag | `false` | Keep a macOS app from coming to the front when Flutter attaches to it. Needs `--device=macos` on a macOS host. Default `true` with `DOWEL_BACKGROUND=1`. See [Runs that stay off your screen](#window-modes). |
+| `--sound` | flag | `false` | Let the app be heard. Without it an app starts muted where dowel can mute it. Default `true` with `DOWEL_SOUND=1`. See [Sound](#sound). |
 | `--reuse` | flag | `false` | Hot restart this project's running app instead of refusing, when it still is what this start would build. No environment variable turns it on, and `restart` does not take it. See [Reusing a running app](#reuse). |
 | `--timeout` | int | `90` | Seconds to wait for the VM Service URI to appear in the `flutter run` log. Increase on cold starts where build and DartDev initialisation takes longer than the default (common on first run after a clean Flutter SDK install or on low-powered CI). On the plain branch a timeout while `flutter run` is still alive exits `75` and leaves the session recording (see [Troubleshooting](#troubleshooting)). Applies to the `--cdp-port` branch and to the plain one alike; on the `--cdp-port` branch it also bounds the wait for the web server's `is being served at` line, which used to be a fixed 60 seconds and failed a web compile that ran long under load. |
 | `--flutter-arg` | string | (none) | Extra argument forwarded verbatim to `flutter run`, repeatable. Use it for anything `start` has no flag of its own for: `--flutter-arg=--dart-define=KEY=VALUE`, `--flutter-arg=--flavor=dev`, `--flutter-arg=--dart-define-from-file=config.json`. Forwarded AFTER the arguments `start` builds, so a repeated flag overrides the default it chose. A value containing commas is kept whole (`splitCommas` is off), so `--flutter-arg=--dart-define=TAGS=a,b` reaches Flutter as one argument. Recorded in `state.json` as `flutterArgs` and replayed by `restart`; `restart --flutter-arg=<arg>` replaces the whole carried set, which is also how to clear one. |
@@ -106,8 +108,8 @@ It refuses with exit `1`, says why and does not stop or relaunch the app, in the
 
 | Reason | What is checked |
 |:---|:---|
-| A setting differs | Device, `--port`, `--vm-service-port`, `--cdp-port`, `--dds`, `--profile-static`, `--headless`, `--background` and the `--flutter-arg` values in their order. The request counts after defaults and environment variables. |
-| The session lacks a value | An older dowel recorded fewer keys, and a start that was cut short has no `readyAt`. |
+| A setting differs | Device, `--port`, `--vm-service-port`, `--cdp-port`, `--dds`, `--profile-static`, `--headless`, `--background`, `--sound` and the `--flutter-arg` values in their order. The request counts after defaults and environment variables. |
+| The session lacks a value | An older dowel recorded fewer keys, and a start that was cut short has no `readyAt`. A missing `sound` is not a lack: it counts as started with sound, which is what that dowel did. |
 | Another project | The session named with `--state=<path>` runs an app from another project root. |
 | A profile build | Flutter ignores the hot restart key there. |
 | A changed file | `pubspec.yaml`, `pubspec_overrides.yaml` and `pubspec.lock` (also at the root of a pub workspace), a file named by `--dart-define-from-file` or `--web-define-from-file`, and the native sources. A missing `pubspec.lock` or define file counts as changed. |
@@ -145,6 +147,30 @@ What decides whether a mode is on, first match wins:
 `--headless` cannot apply without `--cdp-port`, because Flutter then launches its own Chrome. `--background` cannot apply to a device other than `macos`, on a host other than macOS, or when the session path holds a colon, which separates `PATH` entries. There a flag is refused: exit `1`, a message that says what to change, and nothing started. A `restart` refuses it before it stops the running app. A mode that comes from a variable or from the prior session prints one warning instead, and the start goes on without it and records `false`.
 
 **Another Chrome.** `DOWEL_CHROME_BIN=<path>` names the executable that `--cdp-port` launches, ahead of the installed Google Chrome on macOS and of `google-chrome` on `PATH` on Linux. The path is used as it is, with no check that it exists. It can point at `chrome-headless-shell`; pass `--headless` with it as well, or the page gets neither the window size nor the focus. The variable has no effect without `--cdp-port`.
+
+<a name="sound"></a>
+## Sound
+
+An app starts without sound unless `--sound` or `DOWEL_SOUND=1` asks for it. The Mac's volume and output device are left as they are.
+
+| Target | Without `--sound` |
+|:---|:---|
+| Chrome of `--cdp-port` | `start` adds `--disable-audio-output` to it. |
+| `--device=chrome` without `--cdp-port` | `start` passes `--web-browser-flag=--disable-audio-output` to `flutter run`, beside any `--web-browser-flag` of your own. |
+| Every `flutter run` | Its environment holds `DOWEL_MUTED=1`, which a macOS app inherits. |
+
+With `--disable-audio-output` Chrome opens no audio device, and the `AudioContext` clock of the page keeps running (measured on Chrome 159). `--mute-audio` would still open one.
+
+`DOWEL_MUTED` alone silences nothing: the app has to read it. tapir does so on macOS in `TapirPlugin.install()`. With `--sound`, `flutter run` gets no `DOWEL_MUTED`, not even one inherited from your shell.
+
+These stay audible, and `start` prints no warning for them:
+
+- An iOS simulator, an Android emulator or a phone.
+- A macOS app without tapir, or built with `TAPIR_DISABLE`, and a Linux or Windows app.
+- A browser you point at a `--device=web-server` session without `--cdp-port`: dowel did not open it.
+- Probably `speechSynthesis` on the web, which Chrome hands to the voices of the system. This is not measured.
+
+What decides it, first match wins: `--sound` or `--no-sound`; on `restart`, the value the session recorded, `false` included (a session from an older dowel recorded none); `DOWEL_SOUND=1` in the environment of dowel, or of the MCP server for `dowel_start`. Otherwise the app starts muted.
 
 <a name="start-slots"></a>
 ## Queueing starts
@@ -192,7 +218,8 @@ The slots are locks on `~/.dowel/start-slot-<n>.lock`. The operating system free
   "cdpPort": null,
   "dds": false,
   "headless": false,
-  "background": false
+  "background": false,
+  "sound": false
 }
 ```
 
@@ -222,6 +249,7 @@ Field reference:
 | `cdpPort` | int or null | The `--cdp-port` value when CDP is enabled; `null` otherwise. Preserved across `restart` (forwarded into the next `start` before `stop` deletes this file). |
 | `headless` | bool | `true` when Chrome was launched without a window. Recorded by every start, `false` included, and preserved across `restart`. |
 | `background` | bool | `true` when the macOS app was started with the `open` script of `--background`. Recorded and preserved the same way. |
+| `sound` | bool | `true` when the app was started with sound. Recorded by every start, `false` included, and preserved across `restart`. Absent on a session from an older dowel, which muted nothing. |
 
 <a name="examples"></a>
 ## Examples
@@ -271,6 +299,12 @@ Or once for a whole shell, where each start takes the mode that fits its device:
 export DOWEL_HEADLESS=1 DOWEL_BACKGROUND=1
 ```
 
+**A run that has to be heard:**
+
+```bash
+dart run dowel start --cdp-port=9222 --sound
+```
+
 **CDP session with extended VM Service timeout (cold CI or slow machine):**
 
 ```bash
@@ -309,7 +343,7 @@ On the `--cdp-port` branch a timeout still fails the start with exit 1 and reaps
 ## Related Documentation
 
 - [stop](index.md): stop the running Flutter process group and wait until it and its ports are gone (see [One process group per app](#behavior)), force-stop the app on an Android device (`adb -s <serial> shell am force-stop <applicationId>`, the id read from `android/app/build.gradle*`), and delete `state.json`. An app that outlives `SIGKILL` keeps its session and `stop` exits 1.
-- [restart](index.md): full stop + start cycle; preserves the prior session's `--cdp-port` (read from `state.json` before `stop` deletes it, then forwarded into `start`). An explicit `--cdp-port` on the `restart` invocation wins. `headless` and `background` are kept too (see [Runs that stay off your screen](#window-modes)). The start begins only after `stop` has seen the old app and its ports go, and a `stop` that fails aborts the restart.
+- [restart](index.md): full stop + start cycle; preserves the prior session's `--cdp-port` (read from `state.json` before `stop` deletes it, then forwarded into `start`). An explicit `--cdp-port` on the `restart` invocation wins. `headless`, `background` and `sound` are kept too (see [Runs that stay off your screen](#window-modes) and [Sound](#sound)). The start begins only after `stop` has seen the old app and its ports go, and a `stop` that fails aborts the restart.
 - [reload](index.md): send `r\n` to the FIFO for a hot reload without a full restart.
 - [hot-restart](index.md): send `R\n` to the FIFO for a hot restart that resets app state.
 - [mcp:serve](mcp-serve.md): start the stdio JSON-RPC MCP server; reads this project's session to discover the running app.

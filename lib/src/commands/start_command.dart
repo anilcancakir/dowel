@@ -86,6 +86,7 @@ typedef _StartRequest = ({
   bool profileStatic,
   bool headless,
   bool background,
+  bool sound,
   List<String> flutterArgs,
 });
 
@@ -115,6 +116,11 @@ Future<Process> _defaultProcessStart(
 /// A [StartLock] covers the time until the new session is recorded.
 /// With `DOWEL_START_SLOTS=N` it also queues for one of N start slots, held
 /// from before the first process is spawned until the command returns.
+///
+/// An app starts without sound unless `--sound` or `DOWEL_SOUND=1` asks for
+/// it: the Chrome of `--cdp-port` and of `-d chrome` gets no audio output, and
+/// every `flutter run` gets `DOWEL_MUTED=1`, which a macOS app inherits for
+/// tapir to read. Nothing mutes an iOS simulator or an Android emulator.
 ///
 /// Supports `--device` flag (default `chrome`). For non-chrome targets the
 /// `--web-port` flag is omitted (flutter rejects it on desktop/mobile).
@@ -205,10 +211,14 @@ final class StartCommand extends DowelCommand {
   @visibleForTesting
   static CdpChromeProber cdpChromeProber = defaultChromeProbe;
 
-  /// Test seam: the environment `DOWEL_HEADLESS`, `DOWEL_BACKGROUND` and
-  /// `DOWEL_START_SLOTS` are read from.
+  /// Test seam: the environment `DOWEL_HEADLESS`, `DOWEL_BACKGROUND`,
+  /// `DOWEL_SOUND` and `DOWEL_START_SLOTS` are read from.
   @visibleForTesting
   static Map<String, String> startEnvironment = Platform.environment;
+
+  /// Chrome then opens no audio device at all, and its `AudioContext` clock
+  /// keeps running. `--mute-audio` still opens a Core Audio stream.
+  static const String _noAudioSwitch = '--disable-audio-output';
 
   /// How long a start waits for a free start slot before it runs without one.
   /// Zero means it does not wait: it exits [DowelCommand.exitTryAgain] and
@@ -353,6 +363,16 @@ final class StartCommand extends DowelCommand {
             'DOWEL_BACKGROUND=1 turns it on for every start that can use it.',
       )
       ..addFlag(
+        'sound',
+        defaultsTo: null,
+        negatable: true,
+        help:
+            'Let the app be heard. Without it Chrome (--cdp-port or '
+            '--device=chrome) has no audio output and flutter run gets '
+            'DOWEL_MUTED=1, which tapir reads to mute a macOS app. '
+            'DOWEL_SOUND=1 turns sound on for every start.',
+      )
+      ..addFlag(
         'reuse',
         negatable: false,
         help:
@@ -412,6 +432,10 @@ final class StartCommand extends DowelCommand {
   /// `--dart-define=AI_TEST=0` can override the one this command sets rather
   /// than being quietly outranked by it.
   ///
+  /// [muted] takes the audio output from the Chrome that `flutter run` opens,
+  /// which it does for `-d chrome` only. A caller's own `--web-browser-flag`
+  /// in [extra] stays beside it.
+  ///
   /// [profileStatic] becomes `--profile` on a device only. A web profile build
   /// serves no VM Service, so on any of the [browserDevices] (a CDP target or
   /// not) the flag stays the label it has always been. A caller who already
@@ -425,6 +449,7 @@ final class StartCommand extends DowelCommand {
     required bool isChromeTarget,
     bool profileStatic = false,
     bool webExperimentalHotReload = false,
+    bool muted = false,
     List<String> extra = const <String>[],
   }) {
     return <String>[
@@ -442,6 +467,7 @@ final class StartCommand extends DowelCommand {
           !browserDevices.contains(device) &&
           !extra.contains('--profile'))
         '--profile',
+      if (muted && device == 'chrome') '--web-browser-flag=$_noAudioSwitch',
       '--dart-define=AI_TEST=1',
       ...extra,
     ];
@@ -478,6 +504,7 @@ final class StartCommand extends DowelCommand {
     bool dds = false,
     bool headless = false,
     bool background = false,
+    bool sound = false,
     List<String> flutterArgs = const <String>[],
     int? starterPid,
   }) {
@@ -515,6 +542,7 @@ final class StartCommand extends DowelCommand {
       'dds': dds,
       'headless': headless,
       'background': background,
+      'sound': sound,
       'starterPid': ?starterPid,
       'booting': true,
     };
@@ -705,6 +733,7 @@ final class StartCommand extends DowelCommand {
     bool? profileStatic,
     bool? headless,
     bool? background,
+    bool? sound,
     List<String>? flutterArgs,
     StartTurn? turn,
   }) async {
@@ -771,8 +800,8 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 3. Resolve the two window modes and check the slot limit while nothing
-    //    is touched yet.
+    // 3. Resolve the window modes and sound, and check the slot limit while
+    //    nothing is touched yet.
     final bool hasCdpPort = resolvedCdpPort != null;
     final String? refused =
         modeRefusal(
@@ -798,6 +827,15 @@ final class StartCommand extends DowelCommand {
       variable: 'DOWEL_BACKGROUND',
       carried: background,
       obstacle: _backgroundObstacle(device: resolvedDevice),
+    );
+    // No obstacle: every device may be asked for sound, and a target that
+    // cannot be muted is left to the docs rather than warned about each start.
+    final bool resolvedSound = _resolveMode(
+      ctx,
+      'sound',
+      variable: 'DOWEL_SOUND',
+      carried: sound,
+      obstacle: null,
     );
 
     // 4. From here to the booting record another `start` could not see this
@@ -828,6 +866,7 @@ final class StartCommand extends DowelCommand {
                 profileStatic: resolvedProfileStatic,
                 headless: resolvedHeadless,
                 background: resolvedBackground,
+                sound: resolvedSound,
                 flutterArgs: resolvedFlutterArgs,
               )
             : null,
@@ -853,6 +892,7 @@ final class StartCommand extends DowelCommand {
             profileStatic: resolvedProfileStatic,
             cdpPort: resolvedCdpPort,
             headless: resolvedHeadless,
+            sound: resolvedSound,
             scrapeTimeout: resolvedTimeout,
             extraFlutterArgs: resolvedFlutterArgs,
           );
@@ -866,6 +906,7 @@ final class StartCommand extends DowelCommand {
           ddsOn: ddsOn,
           profileStatic: resolvedProfileStatic,
           background: resolvedBackground,
+          sound: resolvedSound,
           scrapeTimeout: resolvedTimeout,
           extraFlutterArgs: resolvedFlutterArgs,
         );
@@ -1056,19 +1097,26 @@ final class StartCommand extends DowelCommand {
           ('dds', 'dds', request.dds),
           ('headless', 'headless', request.headless),
           ('background', 'background', request.background),
+          ('sound', 'sound', request.sound),
         ];
+    // An older dowel muted nothing and recorded nothing about it, so its
+    // silence about `sound` means on, unlike the other keys below.
+    final Map<String, dynamic> recorded = <String, dynamic>{
+      'sound': true,
+      ...state,
+    };
     // `start` leaves the key out when no argument was given. The order counts:
     // Flutter takes the last of two equal defines.
     final String recordedArgs = jsonEncode(state['flutterArgs'] ?? <String>[]);
     final String requestedArgs = jsonEncode(request.flutterArgs);
     return <String>[
       for (final (String option, String key, Object? requested) in settings)
-        if (!state.containsKey(key))
+        if (!recorded.containsKey(key))
           '--$option: the session does not record it (an older dowel started '
               'the app)'
-        else if (state[key] != requested)
+        else if (recorded[key] != requested)
           '--$option: requested ${requested ?? 'none'}, the app runs with '
-              '${state[key] ?? 'none'}',
+              '${recorded[key] ?? 'none'}',
       if (recordedArgs != requestedArgs)
         '--flutter-arg: requested $requestedArgs, the app runs with '
             '$recordedArgs',
@@ -1314,6 +1362,7 @@ final class StartCommand extends DowelCommand {
     required bool ddsOn,
     required bool profileStatic,
     required bool background,
+    required bool sound,
     required int scrapeTimeout,
     required List<String> extraFlutterArgs,
   }) async {
@@ -1332,6 +1381,7 @@ final class StartCommand extends DowelCommand {
       ddsOn: ddsOn,
       isChromeTarget: isChromeTarget,
       profileStatic: profileStatic,
+      muted: !sound,
       extra: extraFlutterArgs,
     );
 
@@ -1339,6 +1389,7 @@ final class StartCommand extends DowelCommand {
       flutterArgs: argv,
       fifoPath: fifoPath,
       logFile: logFile,
+      sound: sound,
       pathPrefix: background ? await _writeOpenScript() : null,
     );
 
@@ -1367,6 +1418,7 @@ final class StartCommand extends DowelCommand {
       cdpPort: null,
       dds: ddsOn,
       background: background,
+      sound: sound,
       flutterArgs: extraFlutterArgs,
     );
     await StateFile.write(booting);
@@ -1458,6 +1510,7 @@ final class StartCommand extends DowelCommand {
     required int cdpPort,
     required String profileDir,
     required bool headless,
+    required bool sound,
     required String url,
   }) => <String>[
     // CDP wiring (load-bearing for tapir + this start command).
@@ -1509,6 +1562,7 @@ final class StartCommand extends DowelCommand {
     '--disable-backgrounding-occluded-windows',
     '--disable-ipc-flooding-protection',
     if (headless) ...<String>['--headless=new', '--window-size=1440,900'],
+    if (!sound) _noAudioSwitch,
     url,
   ];
 
@@ -1526,6 +1580,7 @@ final class StartCommand extends DowelCommand {
     required bool profileStatic,
     required int cdpPort,
     required bool headless,
+    required bool sound,
     int scrapeTimeout = 90,
     List<String> extraFlutterArgs = const <String>[],
   }) async {
@@ -1621,6 +1676,7 @@ final class StartCommand extends DowelCommand {
         flutterArgs: flutterArgs,
         fifoPath: fifoPath,
         logFile: logFile,
+        sound: sound,
       );
 
       final pids = await _scrapeTwoPids(flutterProcess);
@@ -1647,6 +1703,7 @@ final class StartCommand extends DowelCommand {
         cdpPort: cdpPort,
         dds: ddsOn,
         headless: headless,
+        sound: sound,
         flutterArgs: extraFlutterArgs,
         starterPid: pid,
       );
@@ -1677,6 +1734,7 @@ final class StartCommand extends DowelCommand {
           cdpPort: cdpPort,
           profileDir: tmpProfileDir,
           headless: headless,
+          sound: sound,
           url: 'http://localhost:$webPort/',
         ),
         mode: ProcessStartMode.detached,
@@ -1878,11 +1936,14 @@ final class StartCommand extends DowelCommand {
 
   /// Spawns the FIFO-wrapped flutter run process. Common to both the default
   /// and the --cdp-port branches. [pathPrefix] is a directory put first on the
-  /// PATH of `flutter run`, and of nothing else.
+  /// PATH of `flutter run`, and of nothing else. Without [sound] `flutter run`
+  /// gets `DOWEL_MUTED=1`; with it the variable is removed, or an inherited one
+  /// would mute the app anyway.
   Future<Process> _spawnFlutterWrapper({
     required List<String> flutterArgs,
     required String fifoPath,
     required File logFile,
+    required bool sound,
     String? pathPrefix,
   }) async {
     // Two background processes:
@@ -1894,9 +1955,14 @@ final class StartCommand extends DowelCommand {
     final String pathAssignment = pathPrefix == null
         ? ''
         : 'PATH=${shellQuoteTokens([pathPrefix])}"\${PATH:+:\$PATH}" ';
+    // After the holder, so only what `flutter run` starts sees it.
+    final String muteStatement = sound
+        ? 'unset DOWEL_MUTED'
+        : 'export DOWEL_MUTED=1';
     return await cdpProcessStarter('sh', <String>[
       '-c',
       'tail -f /dev/null > ${shellQuoteTokens([fifoPath])} & echo HOLDER=\$! ; '
+          '$muteStatement ; '
           '$pathAssignment${shellQuoteTokens(wrapperArgs)} < ${shellQuoteTokens([fifoPath])} >> ${shellQuoteTokens([logFile.path])} 2>&1 & echo FLUTTER=\$!',
     ], mode: ProcessStartMode.detachedWithStdio);
   }

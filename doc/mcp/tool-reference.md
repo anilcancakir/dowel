@@ -101,6 +101,7 @@ again. The CLI waits instead, see [Queueing starts](../commands/start.md#start-s
 | `cdp-port` | string | (none) | Chrome DevTools Protocol port (numeric string). Runs Flutter on `-d web-server` and launches Chrome on the served app with `--remote-debugging-port=N`; needed by the plugin tools that resize or emulate a device. Omit for a plain start. |
 | `headless` | boolean | `false` | Run the Chrome of the CDP port without a window. Needs `cdp-port`; refused without it. The page is 1440 by 757 px. Omitted, it is `true` when the server's environment has `DOWEL_HEADLESS=1`. Carried across a restart. |
 | `background` | boolean | `false` | Keep a macOS app from coming to the front when Flutter attaches to it. Needs `device: "macos"` on a macOS host; refused otherwise. Omitted, it is `true` when the server's environment has `DOWEL_BACKGROUND=1`. Carried across a restart. |
+| `sound` | boolean | `false` | Let the app be heard. Without it an app starts muted where dowel can mute it, see [Sound](../commands/start.md#sound). Omitted, it is `true` when the server's environment has `DOWEL_SOUND=1`. Carried across a restart. |
 | `reuse` | boolean | `false` | Hot restart this project's running app instead of refusing, when it still is what this call would build. Without a running app it is a plain start. |
 | `timeout` | string | `90` | Seconds to wait for the VM Service URI (numeric string). Raise it for a cold native build. |
 | `flutter-arg` | array of strings | (none) | Extra arguments forwarded verbatim to `flutter run`, one per item (for example `["--dart-define=KEY=VALUE", "--flavor=dev"]`). Forwarded last, so a repeated flag overrides the default this tool chose. Carried across a restart. |
@@ -152,8 +153,8 @@ Maps to dowel command: `restart`
 
 Stops the running Flutter app and starts it again (stop plus start, not a hot restart). The
 relaunch carries the prior session's device, web port, VM Service port, CDP port, `--flutter-arg`
-values, profile build mode and headless and background modes across. The Dart process is new, so all
-in-memory state is lost.
+values, profile build mode, headless and background modes and sound setting across. The Dart process
+is new, so all in-memory state is lost.
 For the `R` keypress, use [dowel_hot_restart](#dowel_hot_restart).
 
 Every parameter is optional; an omitted one keeps the value of the prior `dowel_start`, so a
@@ -172,6 +173,7 @@ stops the app, so a call that exits `75` as queued leaves the old app running.
 | `profile-static` | boolean | Profile build on a device. Omit to keep the prior build mode; `false` forces a debug build. |
 | `headless` | boolean | Chrome without a window. Needs a CDP port, given or kept; `true` without one is refused and the app keeps running. Omit to keep the prior mode; `false` brings the window back. |
 | `background` | boolean | Keep a macOS app from coming to the front when Flutter attaches to it. `true` on another device is refused and the app keeps running. Omit to keep the prior mode; `false` turns it off. |
+| `sound` | boolean | Let the app be heard. Omit to keep the prior setting; `false` mutes it. |
 | `flutter-arg` | array of strings | Extra arguments forwarded verbatim to `flutter run`. Omit to keep the prior session's arguments; passing any replaces the whole carried set, and `[]` clears it. |
 
 ### dowel_reload
