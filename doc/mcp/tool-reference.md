@@ -82,6 +82,10 @@ use `dowel_hot_restart`, `dowel_restart` or `dowel_stop`. It exits `75` while th
 follow `dowel_status`. A session whose app is gone is cleared first, and another project's app never
 blocks the call.
 
+With `DOWEL_START_SLOTS=N` in the server's environment, at most N starts run at once. When no slot is
+free, the call exits `75` at once, says that the start is queued and starts nothing: make the same call
+again. The CLI waits instead, see [Queueing starts](../commands/start.md#start-slots).
+
 | Parameter | Type | Default | Description |
 |:---|:---|:---|:---|
 | `device` | string | `chrome` | Flutter device id. Common values: `chrome` (web), `macos` (desktop), `<adb-serial>` (Android), or any id from `flutter devices`. |
@@ -149,6 +153,9 @@ For the `R` keypress, use [dowel_hot_restart](#dowel_hot_restart).
 Every parameter is optional; an omitted one keeps the value of the prior `dowel_start`, so a
 restart can change one setting and keep the rest. The MCP server reconnects to the new app on the
 next call that needs the VM Service.
+
+A restart needs a start slot as well when `DOWEL_START_SLOTS` is set. It takes the slot before it
+stops the app, so a call that exits `75` as queued leaves the old app running.
 
 | Parameter | Type | Description |
 |:---|:---|:---|

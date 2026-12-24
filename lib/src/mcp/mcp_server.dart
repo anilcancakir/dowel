@@ -14,6 +14,7 @@ import '../console/dowel_input.dart';
 import '../console/dowel_output.dart';
 import '../console/dowel_registry.dart';
 import '../console/dowel_version.dart';
+import '../commands/start_command.dart';
 import '../console/command_boot.dart';
 import '../state/state_file.dart';
 import '../vm/vm_service_client.dart';
@@ -78,6 +79,9 @@ final class McpServer extends MCPServer with ToolsSupport {
            version: dowelVersion,
          ),
        ) {
+    // `start` and `restart` run in this process, and a client drops a tool
+    // call long before the wait of the CLI is over.
+    StartCommand.queueWait = Duration.zero;
     _registerTools();
   }
 
@@ -625,7 +629,10 @@ final class McpServer extends MCPServer with ToolsSupport {
             '- Refused when this project already has a live app: exit 1 when '
             'it is up (use dowel_hot_restart, dowel_restart or dowel_stop), '
             'exit 75 while it is still building (follow dowel_status). A '
-            'session whose app is gone is cleared first.';
+            'session whose app is gone is cleared first.\n'
+            '- Exit 75 with "queued": as many starts are running as '
+            '`DOWEL_START_SLOTS` allows and nothing was started. Make the '
+            'same call again.';
 
       case 'stop':
         return 'Stop the currently-running Flutter app and clear its state '
@@ -690,7 +697,10 @@ final class McpServer extends MCPServer with ToolsSupport {
             '- Every parameter is optional; an omitted one keeps the value '
             'of the prior `dowel_start` (device, ports, CDP port, build mode, '
             'headless and background modes, extra flutter arguments).\n'
-            '- Pass a parameter only to change that one setting.';
+            '- Pass a parameter only to change that one setting.\n'
+            '- Exit 75 with "queued": as many starts are running as '
+            '`DOWEL_START_SLOTS` allows. Nothing was stopped; make the same '
+            'call again.';
 
       case 'reload':
         return 'Hot reload the running Flutter app.\n'

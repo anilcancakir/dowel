@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dowel/dowel.dart';
 import 'package:dowel/src/console/shell_quote.dart';
+import 'package:dowel/src/state/start_lock.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -2289,7 +2290,7 @@ void main() {
     },
   );
 
-  group('StartCommand --headless and --background', () {
+  group('StartCommand opt-in switches', () {
     late Directory tempHome;
     late List<List<String>> spawned;
     late List<String> pageCalls;
@@ -2664,6 +2665,252 @@ void main() {
       });
     });
 
+    group('start slots', () {
+      late Duration defaultWait;
+
+      setUp(() {
+        defaultWait = StartCommand.queueWait;
+        StartCommand.startEnvironment = <String, String>{
+          'DOWEL_START_SLOTS': '1',
+        };
+      });
+
+      tearDown(() {
+        StartCommand.queueWait = defaultWait;
+        StartCommand.startIsAlive = processAlive;
+      });
+
+      /// Holds the first slot from another process until it is killed.
+      Future<Process> holdSlotElsewhere() async {
+        Directory(StateFile.homeDir).createSync(recursive: true);
+        final File script = File('${tempHome.path}/holder.dart')
+          ..writeAsStringSync(_slotHolderSource);
+        final Process holder = await Process.start(
+          Platform.resolvedExecutable,
+          <String>[script.path, '${StateFile.homeDir}/start-slot-0.lock'],
+        );
+        addTearDown(() => holder.kill(ProcessSignal.sigkill));
+        final String line = await holder.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first;
+        expect(line, 'locked');
+        return holder;
+      }
+
+      Future<bool> slotIsFree() async {
+        final StartLock? slot = await StartLock.tryAcquireSlot(1);
+        await slot?.release();
+        return slot != null;
+      }
+
+      test('waits five minutes by default', () {
+        expect(StartCommand.queueWait, const Duration(minutes: 5));
+      });
+
+      for (final Map<String, String> environment in <Map<String, String>>[
+        <String, String>{},
+        <String, String>{'DOWEL_START_SLOTS': ''},
+      ]) {
+        test('with $environment nothing queues', () async {
+          StartCommand.startEnvironment = environment;
+          StartCommand.queueWait = Duration.zero;
+          final StartLock? held = await StartLock.tryAcquireSlot(1);
+          addTearDown(held!.release);
+
+          final result = await start(<String>['--device=macos']);
+
+          expect(result.code, 0, reason: result.output);
+          expect(result.output, isNot(contains('DOWEL_START_SLOTS')));
+        });
+      }
+
+      for (final String value in <String>['0', '-1', 'two', '1.5', '0x2']) {
+        test('DOWEL_START_SLOTS=$value exits 1 and touches nothing', () async {
+          StartCommand.startEnvironment = <String, String>{
+            'DOWEL_START_SLOTS': value,
+          };
+
+          final result = await start(<String>['--device=macos']);
+
+          expect(result.code, 1);
+          expect(result.output, contains('"$value"'));
+          expect(result.output, contains('DOWEL_START_SLOTS=2'));
+          expect(spawned, isEmpty);
+          expect(tempHome.listSync(), isEmpty);
+        });
+      }
+
+      test('waits while another process holds the slot, then starts with a '
+          'warning, and the wait does not count against --timeout', () async {
+        await holdSlotElsewhere();
+        StartCommand.queueWait = const Duration(milliseconds: 1500);
+        StartCommand.cdpVmServiceScraper = null;
+        final launch = StartCommand.cdpProcessStarter;
+        final waited = Stopwatch()..start();
+        Duration? spawnedAfter;
+        StartCommand.cdpProcessStarter =
+            (
+              String executable,
+              List<String> arguments, {
+              String? workingDirectory,
+              ProcessStartMode? mode,
+            }) async {
+              spawnedAfter = waited.elapsed;
+              File('${File(StateFile.path).parent.path}/flutter-dev.log')
+                  .writeAsStringSync(
+                    'Debug service listening on ws://127.0.0.1:8181/abc/ws\n',
+                  );
+              return launch(executable, arguments);
+            };
+
+        final result = await start(<String>['--device=macos', '--timeout=1']);
+
+        expect(result.code, 0, reason: result.output);
+        expect(
+          spawnedAfter,
+          greaterThanOrEqualTo(const Duration(milliseconds: 1500)),
+        );
+        expect(count(result.output, 'Waiting'), 1);
+        expect(count(result.output, 'without a slot'), 1);
+      });
+
+      test('starts without a warning once the holder is gone', () async {
+        final Process holder = await holdSlotElsewhere();
+        StartCommand.queueWait = const Duration(minutes: 1);
+
+        final starting = start(<String>['--device=macos']);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(spawned, isEmpty);
+        holder.kill(ProcessSignal.sigkill);
+        final result = await starting;
+
+        expect(result.code, 0, reason: result.output);
+        expect(count(result.output, 'Waiting'), 1);
+        expect(result.output, isNot(contains('without a slot')));
+      });
+
+      test('with no wait allowed a queued start exits 75 and leaves nothing '
+          'behind', () async {
+        StartCommand.queueWait = Duration.zero;
+        final StartLock? held = await StartLock.tryAcquireSlot(1);
+
+        final queued = await start(<String>['--cdp-port=9222']);
+
+        expect(queued.code, DowelCommand.exitTryAgain);
+        expect(queued.output, contains('queued'));
+        expect(queued.output, contains('call'));
+        expect(queued.output, contains('Nothing was started'));
+        expect(spawned, isEmpty);
+        expect(File(StateFile.path).existsSync(), isFalse);
+
+        await held!.release();
+        final again = await start(<String>['--cdp-port=9222']);
+        expect(again.code, 0, reason: again.output);
+      });
+
+      test('a start the session guard refuses never queues', () async {
+        StartCommand.queueWait = const Duration(minutes: 1);
+        final StartLock? held = await StartLock.tryAcquireSlot(1);
+        addTearDown(held!.release);
+        await StateFile.write(<String, dynamic>{'pid': 4242});
+        StartCommand.startIsAlive = (int pid) => pid == 4242;
+
+        final result = await start(<String>['--device=macos']);
+
+        expect(result.code, 1);
+        expect(result.output, contains('already has a running app'));
+        expect(result.output, isNot(contains('Waiting')));
+      });
+
+      test('a second start of the same project is told the first may be '
+          'queued', () async {
+        StartCommand.queueWait = const Duration(minutes: 1);
+        final StartLock? held = await StartLock.tryAcquireSlot(1);
+        final first = start(<String>['--device=macos']);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        final second = await start(<String>['--device=macos']);
+        await held!.release();
+
+        expect(second.code, DowelCommand.exitTryAgain);
+        expect(second.output, contains('waiting for a start slot'));
+        expect((await first).code, 0);
+      });
+
+      for (final (String label, List<String> args) in <(String, List<String>)>[
+        ('plain', <String>['--device=macos']),
+        ('CDP', <String>['--cdp-port=9222']),
+      ]) {
+        test('a $label start holds the slot from its first process until it '
+            'returns', () async {
+          final List<bool> free = <bool>[];
+          final run = StartCommand.cdpProcessRunner;
+          StartCommand.cdpProcessRunner =
+              (
+                String executable,
+                List<String> arguments, {
+                String? workingDirectory,
+                Map<String, String>? environment,
+                bool includeParentEnvironment = true,
+                bool runInShell = false,
+                Encoding? stdoutEncoding,
+                Encoding? stderrEncoding,
+              }) async {
+                free.add(await slotIsFree());
+                return run(executable, arguments);
+              };
+          final launch = StartCommand.cdpProcessStarter;
+          StartCommand.cdpProcessStarter =
+              (
+                String executable,
+                List<String> arguments, {
+                String? workingDirectory,
+                ProcessStartMode? mode,
+              }) async {
+                free.add(await slotIsFree());
+                return launch(executable, arguments);
+              };
+          StartCommand.cdpVmServiceScraper = (_) async {
+            free.add(await slotIsFree());
+            return 'ws://127.0.0.1:8181/abc/ws';
+          };
+
+          final result = await start(args);
+
+          expect(result.code, 0, reason: result.output);
+          expect(free, isNotEmpty);
+          expect(free, everyElement(isFalse));
+          expect(await slotIsFree(), isTrue);
+        });
+      }
+
+      test('a start that fails, times out or throws gives the slot '
+          'back', () async {
+        StartCommand.cdpChromeProber = (_, _) async =>
+            throw StateError('no Chrome');
+        expect((await start(<String>['--cdp-port=9222'])).code, 1);
+        expect(await slotIsFree(), isTrue, reason: 'after a failed start');
+
+        StartCommand.startIsAlive = (_) => true;
+        StartCommand.cdpVmServiceScraper = (_) async =>
+            throw TimeoutException('late');
+        expect(
+          (await start(<String>['--device=macos'])).code,
+          DowelCommand.exitTryAgain,
+        );
+        expect(await slotIsFree(), isTrue, reason: 'after a timeout');
+
+        await StateFile.delete();
+        StartCommand.cdpFifoMaker = (_) async => throw StateError('no FIFO');
+        await expectLater(
+          start(<String>['--device=macos']),
+          throwsA(isA<StateError>()),
+        );
+        expect(await slotIsFree(), isTrue, reason: 'after a throw');
+      });
+    });
+
     group('open script', () {
       /// Runs the script with [args] against a stand-in for `/usr/bin/open`
       /// and returns the arguments that one received, one per line.
@@ -2754,6 +3001,22 @@ void main() {
 }
 
 // Test helpers below.
+
+/// A separate process that locks the file it is given and holds it until
+/// killed.
+const String _slotHolderSource = '''
+import 'dart:io';
+
+Future<void> main(List<String> args) async {
+  final RandomAccessFile file = File(args.single).openSync(
+    mode: FileMode.append,
+  );
+  file.lockSync();
+  stdout.writeln('locked');
+  await stdin.drain<void>();
+  file.closeSync();
+}
+''';
 
 Future<ProcessResult> Function(
   String,

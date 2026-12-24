@@ -7,6 +7,7 @@ The `start` command spawns `flutter run` as a detached background process, scrap
 - [Options](#options)
 - [Behaviour](#behavior)
 - [Runs that stay off your screen](#window-modes)
+- [Queueing starts](#start-slots)
 - [State File](#state-file)
 - [Examples](#examples)
 - [Troubleshooting](#troubleshooting)
@@ -65,7 +66,7 @@ dart run dowel start [--device=<target>] [--port=<n>] [--vm-service-port=<n>]
 | `flutter run` alive, still building | Starts nothing and points at `status`. | `75` |
 | `flutter run` gone, or its pid reused by a newer process | Runs the cleanup of `stop` on that session, then starts the app. | `0` once it is up |
 
-A lock on `~/.dowel/sessions/<hash>/start.lock` covers the time between that check and the first write of the new session, so two starts at the same moment launch one app and the other exits `75`. The operating system drops the lock when its holder dies. The empty file stays on disk; do not delete it while a `start` runs.
+A lock on `~/.dowel/sessions/<hash>/start.lock` covers the time between that check and the first write of the new session, so two starts at the same moment launch one app and the other exits `75`. A start that waits for a [start slot](#start-slots) keeps the lock during the wait. The operating system drops the lock when its holder dies. The empty file stays on disk; do not delete it while a `start` runs.
 
 **FIFO stdin channel.** Before launching Flutter, `start` calls `mkfifo` to create a named pipe at `~/.dowel/sessions/<hash>/flutter-dev.fifo`. A background `tail -f /dev/null` process holds the write end of the FIFO open permanently, preventing `flutter run`'s stdin from receiving EOF when no keystroke sender is active. `flutter run` is then launched with the FIFO as its stdin, so the `reload` and `hot-restart` commands can send `r` or `R` into the pipe and trigger flutter_tools' own handler. This approach works on every device target (web, desktop, mobile) because it routes through `flutter_tools` rather than raw VM Service RPCs, which the Chrome `dwds` bridge rejects.
 
@@ -101,6 +102,28 @@ What decides whether a mode is on, first match wins:
 `--headless` cannot apply without `--cdp-port`, because Flutter then launches its own Chrome. `--background` cannot apply to a device other than `macos`, on a host other than macOS, or when the session path holds a colon, which separates `PATH` entries. There a flag is refused: exit `1`, a message that says what to change, and nothing started. A `restart` refuses it before it stops the running app. A mode that comes from a variable or from the prior session prints one warning instead, and the start goes on without it and records `false`.
 
 **Another Chrome.** `DOWEL_CHROME_BIN=<path>` names the executable that `--cdp-port` launches, ahead of the installed Google Chrome on macOS and of `google-chrome` on `PATH` on Linux. The path is used as it is, with no check that it exists. It can point at `chrome-headless-shell`; pass `--headless` with it as well, or the page gets neither the window size nor the focus. The variable has no effect without `--cdp-port`.
+
+<a name="start-slots"></a>
+## Queueing starts
+
+Several agents that start their apps at once compete for the CPU, and every build gets slower. `DOWEL_START_SLOTS=N` lets N starts of one user run at the same time, across all projects. Unset or empty, nothing waits. Any other value that is not a positive integer exits `1` before anything is touched.
+
+```bash
+export DOWEL_START_SLOTS=1
+```
+
+A start takes a slot after the [session check](#behavior) and before it spawns its first process. It gives the slot back when the command returns: the app is up, the start failed, or `--timeout` ran out. A running app holds no slot, and neither does a build that goes on after a timeout.
+
+| Command | When no slot is free |
+|:---|:---|
+| `start`, `restart` on the CLI | Says once that it waits, for up to 5 minutes. Then it prints a warning and starts without a slot. The wait does not count against `--timeout`. |
+| `dowel_start`, `dowel_restart` | Exits `75` at once and says that the start is queued. Make the same call again; the call keeps no place in the queue. |
+
+`restart` takes its slot before it stops the app, so the app runs on during the wait, and a queued `dowel_restart` stops nothing. After the wait it reads the session again and carries the settings recorded then.
+
+The limit comes from the caller's own environment (the server's, for the MCP tools): a caller with N tries the slots 0 to N-1, so callers with different values share the lower slots. Waiting starts have no order.
+
+The slots are locks on `~/.dowel/start-slot-<n>.lock`. The operating system frees a slot when its holder dies. The empty files stay on disk; do not delete them while a `start` runs.
 
 <a name="state-file"></a>
 ## State File
@@ -208,6 +231,8 @@ Allows up to 180 seconds for the VM Service URI to appear in the log. Use this w
 
 <a name="troubleshooting"></a>
 ## Troubleshooting
+
+**`This start is queued` (exit 75, MCP tools).** As many starts are running as `DOWEL_START_SLOTS` allows. Make the same call again in a few seconds. See [Queueing starts](#start-slots).
 
 **`This project already has a running app` (exit 1).** `start` found a live session of this project and left it alone. Run `hot-restart` to load new code, `restart` to relaunch the app, or `stop` first when you want to start it with other options that `restart` does not take.
 

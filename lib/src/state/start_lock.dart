@@ -1,17 +1,24 @@
 import 'dart:io';
 
-/// Keeps two `start` runs of one session apart until the first has written
-/// the record the second one can read.
+import 'state_file.dart';
+
+/// A turn in the start queue. The slot is null for a start that runs without
+/// one: nothing limits it, or its wait ran out. Whoever took the turn
+/// releases the slot.
+typedef StartTurn = ({StartLock? slot});
+
+/// A lock file a `start` holds. [tryAcquire] keeps two `start` runs of one
+/// session apart until the first has written the record the second one can
+/// read; [tryAcquireSlot] limits how many starts of one user run at once.
 ///
-/// Two layers, because neither is enough alone. `start.lock` in the session
-/// directory carries an OS lock, which excludes other processes and is
-/// dropped by the OS when its holder dies, so a killed `start` never wedges
-/// the next one. That lock is an fcntl lock: it does not exclude its own
-/// process, where the MCP server runs every `dowel_start`, so a map of the
-/// held paths is checked first.
+/// Two layers, because neither is enough alone. The file carries an OS lock,
+/// which excludes other processes and is dropped by the OS when its holder
+/// dies, so a killed `start` never wedges the next one. That lock is an fcntl
+/// lock: it does not exclude its own process, where the MCP server runs every
+/// `dowel_start`, so a map of the held paths is checked first.
 ///
 /// Closing ANY descriptor of the file drops the process's lock on it, so
-/// nothing may read, open or delete `start.lock` elsewhere. It stays on disk
+/// nothing may read, open or delete a lock file elsewhere. It stays on disk
 /// after a release: deleting it would let a waiting process lock an unlinked
 /// file while a third one locks its replacement.
 final class StartLock {
@@ -35,10 +42,30 @@ final class StartLock {
   ///
   /// Throws a [FileSystemException] when the lock file cannot be opened or
   /// locked for any other reason.
-  static Future<StartLock?> tryAcquire(String sessionDir) async {
-    final Directory directory = Directory(sessionDir);
+  static Future<StartLock?> tryAcquire(String sessionDir) =>
+      _tryLock(sessionDir, 'start.lock');
+
+  /// Takes the first free one of the [count] start slots under
+  /// [StateFile.homeDir], or returns null at once when all are held.
+  ///
+  /// The limit is the caller's own: one that allows two starts can run beside
+  /// the holder that keeps a caller allowing one waiting. Throws as
+  /// [tryAcquire] does.
+  static Future<StartLock?> tryAcquireSlot(int count) async {
+    for (int index = 0; index < count; index++) {
+      final StartLock? slot = await _tryLock(
+        StateFile.homeDir,
+        'start-slot-$index.lock',
+      );
+      if (slot != null) return slot;
+    }
+    return null;
+  }
+
+  static Future<StartLock?> _tryLock(String parent, String name) async {
+    final Directory directory = Directory(parent);
     await directory.create(recursive: true);
-    final String path = '${await directory.resolveSymbolicLinks()}/start.lock';
+    final String path = '${await directory.resolveSymbolicLinks()}/$name';
 
     // 1. The in-process guard, before the file is opened: closing a second
     //    descriptor of it would drop the lock the first one holds. No await

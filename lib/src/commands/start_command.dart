@@ -101,6 +101,8 @@ Future<Process> _defaultProcessStart(
 /// Refuses while this project's own session is live (exit 1) or building
 /// ([DowelCommand.exitTryAgain]), and clears a session whose app is gone
 /// first. A [StartLock] covers the time until the new session is recorded.
+/// With `DOWEL_START_SLOTS=N` it also queues for one of N start slots, held
+/// from before the first process is spawned until the command returns.
 ///
 /// Supports `--device` flag (default `chrome`). For non-chrome targets the
 /// `--web-port` flag is omitted (flutter rejects it on desktop/mobile).
@@ -197,10 +199,16 @@ final class StartCommand extends DowelCommand {
   @visibleForTesting
   static CdpPageActivator cdpPageActivator = defaultPageActivate;
 
-  /// Test seam: the environment `DOWEL_HEADLESS` and `DOWEL_BACKGROUND` are
-  /// read from.
+  /// Test seam: the environment `DOWEL_HEADLESS`, `DOWEL_BACKGROUND` and
+  /// `DOWEL_START_SLOTS` are read from.
   @visibleForTesting
   static Map<String, String> startEnvironment = Platform.environment;
+
+  /// How long a start waits for a free start slot before it runs without one.
+  /// Zero means it does not wait: it exits [DowelCommand.exitTryAgain] and
+  /// the caller asks again. The MCP server sets that, because a client gives
+  /// up on a tool call long before the default.
+  static Duration queueWait = const Duration(minutes: 5);
 
   /// Test seam: whether this host is macOS, which `--background` needs.
   @visibleForTesting
@@ -547,6 +555,82 @@ final class StartCommand extends DowelCommand {
     return false;
   }
 
+  static const String _slotsVariable = 'DOWEL_START_SLOTS';
+
+  static const Duration _queuePollInterval = Duration(milliseconds: 500);
+
+  /// `DOWEL_START_SLOTS`, or null when it is unset or empty.
+  static String? _slotsSetting() {
+    final String? value = startEnvironment[_slotsVariable];
+    return value == null || value.isEmpty ? null : value;
+  }
+
+  /// The refusal for a `DOWEL_START_SLOTS` that is not a positive integer, or
+  /// null when it is one or unset.
+  ///
+  /// [RestartCommand] asks before its stop half, as with [modeRefusal].
+  static String? slotsRefusal() {
+    final String? value = _slotsSetting();
+    if (value == null) return null;
+    final int? slots = int.tryParse(value, radix: 10);
+    if (slots != null && slots > 0) return null;
+    return '$_slotsVariable expects a positive integer, got "$value". Set '
+        'e.g. $_slotsVariable=2, or unset it to queue nothing.';
+  }
+
+  /// Waits for a start slot, for at most [queueWait], then goes on without
+  /// one. Returns null when the caller has to stop with
+  /// [DowelCommand.exitTryAgain], after saying why; [untouched] closes that
+  /// message.
+  ///
+  /// Whoever calls this releases the slot of the turn. [slotsRefusal] has
+  /// already refused a value that is no number.
+  static Future<StartTurn?> takeTurn(
+    DowelContext ctx, {
+    required String untouched,
+  }) async {
+    final String? setting = _slotsSetting();
+    if (setting == null) return (slot: null);
+
+    final int slots = int.parse(setting);
+    final String busy = slots == 1
+        ? '1 start is running and $_slotsVariable=1 allows no more'
+        : '$slots starts are running and $_slotsVariable=$slots allows no more';
+    final Stopwatch waited = Stopwatch()..start();
+    bool announced = false;
+    while (true) {
+      final StartLock? slot = await StartLock.tryAcquireSlot(slots);
+      if (slot != null) return (slot: slot);
+
+      if (queueWait == Duration.zero) {
+        ctx.output.warning(
+          'This start is queued: $busy. $untouched Make the same call again '
+          'in a few seconds.',
+        );
+        return null;
+      }
+      final Duration left = queueWait - waited.elapsed;
+      if (left <= Duration.zero) {
+        ctx.output.warning(
+          'No start slot came free in ${queueWait.inSeconds}s; starting '
+          'without a slot.',
+        );
+        return (slot: null);
+      }
+      if (!announced) {
+        ctx.output.info(
+          'Waiting up to ${queueWait.inSeconds}s for a start slot: $busy.',
+        );
+        announced = true;
+      }
+      await Future<void>.delayed(
+        left < _queuePollInterval ? left : _queuePollInterval,
+      );
+    }
+  }
+
+  /// [turn] is the one a caller already took and will release; without it the
+  /// start takes its own.
   @override
   Future<int> handle(
     DowelContext ctx, {
@@ -558,6 +642,7 @@ final class StartCommand extends DowelCommand {
     bool? headless,
     bool? background,
     List<String>? flutterArgs,
+    StartTurn? turn,
   }) async {
     // Flag wins, then the value carried from a prior session (RestartCommand
     // passes those), then the default. A restart that fell back to the
@@ -622,15 +707,18 @@ final class StartCommand extends DowelCommand {
       return 1;
     }
 
-    // 3. Resolve the two window modes while nothing is touched yet.
+    // 3. Resolve the two window modes and check the slot limit while nothing
+    //    is touched yet.
     final bool hasCdpPort = resolvedCdpPort != null;
-    final String? refusedMode = modeRefusal(
-      ctx.input,
-      device: resolvedDevice,
-      hasCdpPort: hasCdpPort,
-    );
-    if (refusedMode != null) {
-      ctx.output.error('$refusedMode Nothing was started.');
+    final String? refused =
+        modeRefusal(
+          ctx.input,
+          device: resolvedDevice,
+          hasCdpPort: hasCdpPort,
+        ) ??
+        slotsRefusal();
+    if (refused != null) {
+      ctx.output.error('$refused Nothing was started.');
       return 1;
     }
     final bool resolvedHeadless = _resolveMode(
@@ -653,9 +741,13 @@ final class StartCommand extends DowelCommand {
     //    once the record is written; the `finally` covers every earlier exit.
     final StartLock? lock = await StartLock.tryAcquire(_logDir());
     if (lock == null) {
+      final String queued = _slotsSetting() == null
+          ? ''
+          : ' or waiting for a start slot';
       ctx.output.warning(
-        'Another `dowel start` for this project is launching the app; nothing '
-        'was started. Run `dowel status` in a few seconds to follow it.',
+        'Another `dowel start` for this project is launching the app$queued; '
+        'nothing was started. Run `dowel status` in a few seconds to follow '
+        'it.',
       );
       return DowelCommand.exitTryAgain;
     }
@@ -663,8 +755,30 @@ final class StartCommand extends DowelCommand {
       final int? refusal = await _refuseOrClearSession(ctx);
       if (refusal != null) return refusal;
 
-      if (resolvedCdpPort != null) {
-        return await _handleCdpBranch(
+      // 5. The turn covers everything that is spawned, until the app is up
+      //    or the start gave up on it.
+      StartTurn? ownTurn;
+      if (turn == null) {
+        ownTurn = await takeTurn(ctx, untouched: 'Nothing was started.');
+        if (ownTurn == null) return DowelCommand.exitTryAgain;
+      }
+      try {
+        if (resolvedCdpPort != null) {
+          return await _handleCdpBranch(
+            ctx: ctx,
+            lock: lock,
+            device: resolvedDevice,
+            webPort: resolvedWebPort,
+            vmServicePort: resolvedVmServicePort,
+            ddsOn: ddsOn,
+            profileStatic: resolvedProfileStatic,
+            cdpPort: resolvedCdpPort,
+            headless: resolvedHeadless,
+            scrapeTimeout: resolvedTimeout,
+            extraFlutterArgs: resolvedFlutterArgs,
+          );
+        }
+        return await _handlePlainBranch(
           ctx: ctx,
           lock: lock,
           device: resolvedDevice,
@@ -672,24 +786,13 @@ final class StartCommand extends DowelCommand {
           vmServicePort: resolvedVmServicePort,
           ddsOn: ddsOn,
           profileStatic: resolvedProfileStatic,
-          cdpPort: resolvedCdpPort,
-          headless: resolvedHeadless,
+          background: resolvedBackground,
           scrapeTimeout: resolvedTimeout,
           extraFlutterArgs: resolvedFlutterArgs,
         );
+      } finally {
+        await ownTurn?.slot?.release();
       }
-      return await _handlePlainBranch(
-        ctx: ctx,
-        lock: lock,
-        device: resolvedDevice,
-        webPort: resolvedWebPort,
-        vmServicePort: resolvedVmServicePort,
-        ddsOn: ddsOn,
-        profileStatic: resolvedProfileStatic,
-        background: resolvedBackground,
-        scrapeTimeout: resolvedTimeout,
-        extraFlutterArgs: resolvedFlutterArgs,
-      );
     } finally {
       await lock.release();
     }

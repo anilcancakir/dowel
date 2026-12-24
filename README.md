@@ -73,6 +73,8 @@ dart run dowel stop
 
 Two switches keep an agent's run away from your screen: `start --cdp-port=<n> --headless` runs Chrome without a window, and `start --device=macos --background` keeps the app from coming to the front when Flutter attaches to it. `DOWEL_HEADLESS=1` and `DOWEL_BACKGROUND=1` turn them on for every start that can use them. See [start](https://anilcancakir.com/dowel/docs/commands/start.md).
 
+When several agents share a machine, `DOWEL_START_SLOTS=1` makes their starts take turns: a CLI start waits for up to five minutes, an MCP call answers "queued" with exit `75`. See [Queueing starts](https://anilcancakir.com/dowel/docs/commands/start.md#start-slots).
+
 A command that dials the running app (`tinker` among them) exits `75` while the app is still building, so a script can retry; any other non-zero code is a real failure.
 
 ## Add a command

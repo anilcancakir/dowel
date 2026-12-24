@@ -67,6 +67,7 @@ The lifecycle commands (`start`, `stop`, `reload`, `hot-restart`) use a POSIX FI
 - `dowel_logs` returns the whole captured log in the tool result, once. Following it is a CLI feature: run `./bin/dowel logs --follow` from a shell, or read the file named by the `log=` line of `dowel start`.
 - `dowel_start` and `dowel_restart` take every option their CLI commands take; an omitted `dowel_restart` option keeps the prior session's value. The MCP server dials the session's current URI again after the app restarts, so a restart needs no MCP client reconnect.
 - To leave the user's screen alone, start Chrome with `--cdp-port=<n> --headless` (no window) and a macOS app with `--device=macos --background` (it does not come to the front when Flutter attaches). A flag that cannot apply is refused with exit `1`. `DOWEL_HEADLESS=1` and `DOWEL_BACKGROUND=1` set them for every start and only warn where they cannot apply; `--no-headless` and `--no-background` win over them. `restart` keeps both modes.
+- `DOWEL_START_SLOTS=N` lets N starts of one user run at once, `restart` included. A CLI start waits up to 5 minutes for a slot, then warns and starts without one; `dowel_start` and `dowel_restart` exit `75` with "queued" and start or stop nothing, so make the same call again. Unset, nothing queues.
 - Run `dart run dowel install` once before `plugin:install` for a plugin without an `install.yaml`; it creates the scaffold the plugin is registered into (`lib/app/_plugins.g.dart`).
 - Preview with `plugin:install <name> --dry-run`; it writes nothing. A real run can leave helper edits behind if it fails, so check `git status` after a failure. An install record written by an older dowel is refused (`unsupported-install-record`): run `plugin:install <name> --force` once, which also switches off every other conflict check, so read `git diff` after it.
 - Commit `.dowel/plugins.json` and `.dowel/installed/`; only `.dowel/cli-bundle*`, `.dowel/build.stamp*` and `.dowel/.dowel.lock/` are cache. `plugin:install` refuses to run when `lib/app/_plugins.g.dart` registers providers but `.dowel/plugins.json` is missing: restore it from version control.
@@ -74,7 +75,7 @@ The lifecycle commands (`start`, `stop`, `reload`, `hot-restart`) use a POSIX FI
 - Do not edit `*.g.dart` barrels; regenerate them with `commands:refresh` and `plugins:refresh`.
 - MCP entry points: `./bin/dowel mcp:serve` or `dart run :dispatcher mcp:serve` serve the substrate tools plus every plugin's; `dart run dowel:mcp` serves the substrate tools only.
 - Reconnect the MCP client after `mcp:install` or a change to `.dowel/mcp.json`; stdio servers are not reloaded on their own.
-- Exit code `75` means "not ready, retry" (the app is still building); any other non-zero code is a failure.
+- Exit code `75` means "not ready, retry" (the app is still building, or the start is queued); any other non-zero code is a failure.
 - The only project wrapper is `bin/dispatcher.dart`; `bin/dowel.dart` is this package's own entry point and is ignored as one.
 
 ## Docs
