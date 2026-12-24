@@ -1980,6 +1980,7 @@ final class StartCommand extends DowelCommand {
     return '#!/bin/sh\n'
         '# Written by `dowel start --background`.\n'
         'case "\$#:\$1" in\n'
+        '  1:*://*) ;;\n'
         '  1:*.app) exec $open -g "\$1" ;;\n'
         'esac\n'
         'exec $open "\$@"\n';

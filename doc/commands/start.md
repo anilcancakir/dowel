@@ -146,7 +146,7 @@ What decides whether a mode is on, first match wins:
 
 `--headless` cannot apply without `--cdp-port`, because Flutter then launches its own Chrome. `--background` cannot apply to a device other than `macos`, on a host other than macOS, or when the session path holds a colon, which separates `PATH` entries. There a flag is refused: exit `1`, a message that says what to change, and nothing started. A `restart` refuses it before it stops the running app. A mode that comes from a variable or from the prior session prints one warning instead, and the start goes on without it and records `false`.
 
-**Another Chrome.** `DOWEL_CHROME_BIN=<path>` names the executable that `--cdp-port` launches, ahead of the installed Google Chrome on macOS and of `google-chrome` on `PATH` on Linux. The path is used as it is, with no check that it exists. It can point at `chrome-headless-shell`; pass `--headless` with it as well, or the page gets neither the window size nor the focus. The variable has no effect without `--cdp-port`.
+**Another Chrome.** `DOWEL_CHROME_BIN=<path>` names the executable that `--cdp-port` launches, ahead of the installed Google Chrome on macOS and of `google-chrome` on `PATH` on Linux. The path is used as it is, with no check that it exists. It can point at `chrome-headless-shell`; pass `--headless` with it as well, or the page does not get the window size. The variable has no effect without `--cdp-port`.
 
 <a name="sound"></a>
 ## Sound

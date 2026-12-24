@@ -3776,6 +3776,7 @@ void main() {
           <String>['-a', 'Simulator'],
           <String>['-a', 'My App.app'],
           <String>['https://example.com/a?b=c d'],
+          <String>['https://example.app'],
           <String>['X.app', 'Y.app'],
         ]) {
           expect(await openedWith(untouched), untouched);
