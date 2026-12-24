@@ -570,6 +570,9 @@ void main() {
     setUp(() {
       tempHome = Directory.systemTemp.createTempSync('dowel_stop_adb_');
       project = Directory('${tempHome.path}/app')..createSync();
+      // `pathOverride` does not cover the shared pointer, which every write
+      // mirrors to: without this the suite replaced and deleted the real one.
+      StateFile.debugHomeOverride = tempHome.path;
       // An explicit session path is what lets the recorded projectRoot differ
       // from the working directory without tripping the ownership guard.
       StateFile.pathOverride = '${tempHome.path}/state.json';
@@ -585,6 +588,7 @@ void main() {
     });
 
     tearDown(() {
+      StateFile.debugHomeOverride = null;
       StateFile.pathOverride = null;
       StopCommand.stopKillFunction = Process.killPid;
       StopCommand.stopIsAlive = StopCommand.defaultIsAlive;

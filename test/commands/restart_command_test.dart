@@ -151,8 +151,9 @@ void main() {
       StopCommand.stopPortProbe = (int _) async => true;
     });
 
+    // `debugHomeOverride` stays set in every group that runs `start`: a start
+    // that outlives its failed test would record its session in `~/.dowel`.
     tearDown(() async {
-      StateFile.debugHomeOverride = null;
       StopCommand.stopKillFunction = Process.killPid;
       StopCommand.stopIsAlive = StopCommand.defaultIsAlive;
       StopCommand.stopGracePeriod = const Duration(seconds: 5);
@@ -946,7 +947,6 @@ void main() {
     });
 
     tearDown(() async {
-      StateFile.debugHomeOverride = null;
       StartCommand.cdpProcessRunner = Process.run;
       StartCommand.cdpProcessStarter = (exec, args, {workingDirectory, mode}) =>
           Process.start(
