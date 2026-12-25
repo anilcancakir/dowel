@@ -170,7 +170,7 @@ These stay audible, and `start` prints no warning for them:
 - An iOS simulator, an Android emulator or a phone.
 - A macOS app without tapir, or built with `TAPIR_DISABLE`, and a Linux or Windows app.
 - A browser you point at a `--device=web-server` session without `--cdp-port`: dowel did not open it.
-- Probably `speechSynthesis` on the web, which Chrome hands to the voices of the system. This is not measured.
+- `speechSynthesis` on the web may be too, because Chrome hands it to the voices of the system.
 
 What decides it, first match wins: `--sound` or `--no-sound`; on `restart`, the value the session recorded, `false` included (a session from an older dowel recorded none); `DOWEL_SOUND=1` in the environment of dowel, or of the MCP server for `dowel_start`. Otherwise the app starts muted.
 
