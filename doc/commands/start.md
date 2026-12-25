@@ -161,7 +161,7 @@ An app starts without sound unless `--sound` or `DOWEL_SOUND=1` asks for it. The
 | `--device=chrome` without `--cdp-port` | `start` passes `--web-browser-flag=--disable-audio-output` to `flutter run`, beside any `--web-browser-flag` of your own. |
 | Every `flutter run` | Its environment holds `DOWEL_MUTED=1`, which a macOS app inherits. |
 
-With `--disable-audio-output` Chrome opens no audio device, and the `AudioContext` clock of the page keeps running (measured on Chrome 159). `--mute-audio` would still open one.
+With `--disable-audio-output` Chrome opens no audio device, and the `AudioContext` clock of the page keeps running. `--mute-audio` would still open one.
 
 `DOWEL_MUTED` alone silences nothing: the app has to read it. tapir does so on macOS in `TapirPlugin.install()`. With `--sound`, `flutter run` gets no `DOWEL_MUTED`, not even one inherited from your shell.
 
@@ -170,7 +170,7 @@ These stay audible, and `start` prints no warning for them:
 - An iOS simulator, an Android emulator or a phone.
 - A macOS app without tapir, or built with `TAPIR_DISABLE`, and a Linux or Windows app.
 - A browser you point at a `--device=web-server` session without `--cdp-port`: dowel did not open it.
-- Probably `speechSynthesis` on the web, which Chrome hands to the voices of the system. This is not measured.
+- `speechSynthesis` on the web may be too, because Chrome hands it to the voices of the system.
 
 What decides it, first match wins: `--sound` or `--no-sound`; on `restart`, the value the session recorded, `false` included (a session from an older dowel recorded none); `DOWEL_SOUND=1` in the environment of dowel, or of the MCP server for `dowel_start`. Otherwise the app starts muted.
 
