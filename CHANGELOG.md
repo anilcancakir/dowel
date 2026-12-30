@@ -10,12 +10,12 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ### Added
 
-- **`sessionVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. It answers null and writes nothing when the session was stopped or replaced since `state` was read, or when `state` came from the shared pointer. (`lib/src/state/session_vm_service_uri.dart`)
+- **`recoverVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. It answers null and writes nothing when the session was stopped or replaced since `state` was read, or when `state` came from the shared pointer. (`lib/src/state/recover_vm_service_uri.dart`)
 
 ### Fixed
 
 - **The MCP server connects to an app whose `start` was cut short.** Such a session has no `vmServiceUri`, and only the CLI read the address back from the run log, so every plugin tool and `dowel_tinker` answered "run dowel start" while the app was running. The server now reads it the same way, when it starts and on the next call. (`lib/src/mcp/mcp_server.dart`)
-- **Reading the address back no longer overwrites a newer session record.** A `start` that finished in between kept its address but lost `readyAt`, and a session stopped in between came back. The record is read again before the write. A log with malformed bytes no longer hides the address. (`lib/src/state/session_vm_service_uri.dart`, `lib/src/state/vm_service_log.dart`)
+- **Reading the address back works from the current session record.** It wrote back the record its caller had read earlier, so a `start` that finished in between lost its `readyAt`, and a session stopped in between came back. The record is read again right before the write, and the shared `~/.dowel/state.json` stays with a project that started later. A log with malformed bytes no longer hides the address. (`lib/src/state/recover_vm_service_uri.dart`, `lib/src/state/state_file.dart`, `lib/src/state/vm_service_log.dart`)
 
 ## [1.2.1] - 2026-12-25
 

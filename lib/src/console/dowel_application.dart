@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:args/args.dart';
 
 import '../helpers/console_style.dart';
-import '../state/session_vm_service_uri.dart';
+import '../state/recover_vm_service_uri.dart';
 import '../state/state_file.dart';
 import '../vm/extension_not_registered_exception.dart';
 import '../vm/vm_service_client.dart';
@@ -150,7 +150,7 @@ final class DowelApplication {
     // A `start` cut short by its caller records the session without the URI
     // (see StartCommand.bootingState): read it back from the log rather than
     // making the operator hand-write the file.
-    final String? wsUri = await sessionVmServiceUri(state);
+    final String? wsUri = await recoverVmServiceUri(state);
     if (wsUri == null) {
       final Object? pid = state['pid'];
       final bool alive = pid is int && processAlive(pid);

@@ -36,7 +36,7 @@ void main() {
     await StateFile.write(booting());
     announce('http://127.0.0.1:8183/AbC=/');
 
-    expect(await sessionVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
+    expect(await recoverVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
 
     final Map<String, dynamic>? healed = await StateFile.read();
     expect(healed!['vmServiceUri'], 'ws://127.0.0.1:8183/AbC=/ws');
@@ -51,7 +51,7 @@ void main() {
     await StateFile.write(state);
     announce('http://127.0.0.1:2/other=/');
 
-    expect(await sessionVmServiceUri(state), 'ws://127.0.0.1:1/recorded=/ws');
+    expect(await recoverVmServiceUri(state), 'ws://127.0.0.1:1/recorded=/ws');
     expect(
       (await StateFile.read())!['vmServiceUri'],
       'ws://127.0.0.1:1/recorded=/ws',
@@ -61,7 +61,7 @@ void main() {
   test('answers null while the log announces nothing', () async {
     await StateFile.write(booting());
 
-    expect(await sessionVmServiceUri(booting()), isNull);
+    expect(await recoverVmServiceUri(booting()), isNull);
     expect((await StateFile.read())!['booting'], isTrue);
   });
 
@@ -76,7 +76,7 @@ void main() {
     await StateFile.write(finished);
     announce('http://127.0.0.1:8183/AbC=/');
 
-    expect(await sessionVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
+    expect(await recoverVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
     expect(await StateFile.read(), finished);
   });
 
@@ -85,7 +85,7 @@ void main() {
     announce('http://127.0.0.1:8183/AbC=/');
     await StateFile.delete();
 
-    expect(await sessionVmServiceUri(booting()), isNull);
+    expect(await recoverVmServiceUri(booting()), isNull);
     expect(File(StateFile.path).existsSync(), isFalse);
     expect(File(StateFile.legacyPointerPath).existsSync(), isFalse);
   });
@@ -94,7 +94,7 @@ void main() {
     await StateFile.write(booting(pid: 5151));
     announce('http://127.0.0.1:8183/AbC=/');
 
-    expect(await sessionVmServiceUri(booting()), isNull);
+    expect(await recoverVmServiceUri(booting()), isNull);
     expect((await StateFile.read())!['pid'], 5151);
     expect((await StateFile.read())!['vmServiceUri'], isNull);
   });
@@ -110,12 +110,44 @@ void main() {
     announce('http://127.0.0.1:8183/AbC=/');
     File(StateFile.legacyPointerPath).writeAsStringSync(jsonEncode(foreign));
 
-    expect(await sessionVmServiceUri(foreign), isNull);
+    expect(await recoverVmServiceUri(foreign), isNull);
     expect(File(StateFile.path).existsSync(), isFalse);
     expect(
       jsonDecode(File(StateFile.legacyPointerPath).readAsStringSync()),
       foreign,
     );
+  });
+
+  test('leaves the shared pointer with a project that started later', () async {
+    await StateFile.write(booting());
+    announce('http://127.0.0.1:8183/AbC=/');
+    final Map<String, dynamic> later = <String, dynamic>{
+      'pid': 5151,
+      'vmServiceUri': 'ws://127.0.0.1:9000/later=/ws',
+      'projectRoot': '/somewhere/else',
+    };
+    File(StateFile.legacyPointerPath).writeAsStringSync(jsonEncode(later));
+
+    expect(await recoverVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
+    expect(
+      jsonDecode(File(StateFile.legacyPointerPath).readAsStringSync()),
+      later,
+    );
+  });
+
+  test('survives a write of the same process beside it', () async {
+    await StateFile.write(booting());
+    announce('http://127.0.0.1:8183/AbC=/');
+
+    for (int round = 0; round < 20; round++) {
+      await Future.wait(<Future<void>>[
+        StateFile.write(booting()),
+        recoverVmServiceUri(booting()),
+        StateFile.write(booting()),
+      ]);
+    }
+
+    expect((await StateFile.read())!['pid'], 4242);
   });
 
   test('reads a log that holds malformed bytes', () async {
@@ -128,6 +160,6 @@ void main() {
       ),
     ]);
 
-    expect(await sessionVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
+    expect(await recoverVmServiceUri(booting()), 'ws://127.0.0.1:8183/AbC=/ws');
   });
 }

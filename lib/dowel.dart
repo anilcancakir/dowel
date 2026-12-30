@@ -49,7 +49,7 @@ export 'src/helpers/xcode_project_editor.dart' show XcodeProjectEditor;
 // Session state, the VM Service client and in-app extension registration.
 export 'src/extensions/register_extension_idempotent.dart'
     show registerExtensionIdempotent;
-export 'src/state/session_vm_service_uri.dart' show sessionVmServiceUri;
+export 'src/state/recover_vm_service_uri.dart' show recoverVmServiceUri;
 export 'src/state/state_file.dart' show StateFile, sessionOwnershipError;
 export 'src/stubs/stub_loader.dart' show StubLoader;
 export 'src/vm/extension_not_registered_exception.dart'

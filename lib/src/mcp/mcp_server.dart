@@ -16,7 +16,7 @@ import '../console/dowel_registry.dart';
 import '../console/dowel_version.dart';
 import '../commands/start_command.dart';
 import '../console/command_boot.dart';
-import '../state/session_vm_service_uri.dart';
+import '../state/recover_vm_service_uri.dart';
 import '../state/state_file.dart';
 import '../vm/vm_service_client.dart';
 import '../vm/web_server_evaluate_gap.dart';
@@ -150,22 +150,22 @@ final class McpServer extends MCPServer with ToolsSupport {
     //    message. This lets MCP clients (Claude Code, Cursor, Windsurf) stay
     //    connected across the natural dev cycle of starting / stopping the
     //    Flutter app without having to reconnect the server every time.
-    final wsUri = await _sessionUri();
-    if (wsUri != null) {
-      try {
+    try {
+      final wsUri = await _sessionUri();
+      if (wsUri != null) {
         await _connect(wsUri);
-      } catch (e) {
+      } else {
         stderr.writeln(
-          '[dowel_mcp] VM Service connect failed: $e. '
-          'Tool calls requiring VM connection will return an error; '
-          'restart the Flutter app and the next call will reconnect.',
+          '[dowel_mcp] no running Flutter app detected '
+          '(~/.dowel/state.json missing or empty). Tools register but VM '
+          'Service calls will fail until you run `dowel start`.',
         );
       }
-    } else {
+    } catch (e) {
       stderr.writeln(
-        '[dowel_mcp] no running Flutter app detected '
-        '(~/.dowel/state.json missing or empty). Tools register but VM '
-        'Service calls will fail until you run `dowel start`.',
+        '[dowel_mcp] VM Service connect failed: $e. '
+        'Tool calls requiring VM connection will return an error; '
+        'restart the Flutter app and the next call will reconnect.',
       );
     }
 
@@ -487,7 +487,7 @@ final class McpServer extends MCPServer with ToolsSupport {
   Future<String?> _sessionUri() async {
     final state = await _stateReader();
 
-    return state == null ? null : sessionVmServiceUri(state);
+    return state == null ? null : recoverVmServiceUri(state);
   }
 
   // Connects one client to [wsUri] and makes it the live one.

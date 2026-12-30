@@ -13,7 +13,7 @@ import 'vm_service_log.dart';
 /// Null while the log has none, and when this project's session file does not
 /// hold [state] any more: it was stopped or replaced since the read, or the
 /// read fell back to the shared pointer. Nothing is written then.
-Future<String?> sessionVmServiceUri(Map<String, dynamic> state) async {
+Future<String?> recoverVmServiceUri(Map<String, dynamic> state) async {
   final String? recorded = _uriOf(state);
   if (recorded != null) return recorded;
 
@@ -33,7 +33,7 @@ Future<String?> sessionVmServiceUri(Map<String, dynamic> state) async {
   if (landed != null) return landed;
 
   // 3. Keep it for the next reader.
-  await StateFile.write(
+  await StateFile.update(
     <String, dynamic>{...current, 'vmServiceUri': announced}..remove('booting'),
   );
 

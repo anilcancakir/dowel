@@ -373,6 +373,23 @@ void main() {
         );
       });
 
+      test('comes up when the address cannot be recorded', () async {
+        announce();
+        // A directory where the record belongs: the rename over it throws.
+        final Map<String, dynamic> session = (await StateFile.read())!;
+        File(StateFile.path).deleteSync();
+        Directory(StateFile.path).createSync();
+
+        final harness = await _TestHarness.build(
+          registry: registry,
+          filter: McpFilterConfig.empty(),
+          stateReader: () async => session,
+        );
+        addTearDown(harness.dispose);
+
+        expect((await harness.connection.listTools()).tools, isNotEmpty);
+      });
+
       test('connects on the first call once the log has it', () async {
         final harness = await _TestHarness.build(
           registry: registry,
