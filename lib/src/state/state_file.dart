@@ -219,6 +219,20 @@ final class StateFile {
     }
   }
 
+  /// Rewrite the record of a session that is already running.
+  ///
+  /// The shared pointer follows only while it still names this session: a
+  /// project that started later keeps it.
+  static Future<void> update(Map<String, dynamic> data) async {
+    final Map<String, dynamic>? pointed = await _readFile(legacyPointerPath);
+    if (pointed?['pid'] == data['pid']) return write(data);
+    await _writeFile(path, data);
+  }
+
+  /// Tells two overlapping writes of one process apart: the MCP server can
+  /// record an address while its own `dowel_start` finishes the session.
+  static int _writes = 0;
+
   static Future<void> _writeFile(String at, Map<String, dynamic> data) async {
     final file = File(at);
     await file.parent.create(recursive: true);
@@ -226,7 +240,7 @@ final class StateFile {
     // two projects starting at once both staged `state.json.tmp`, and the
     // loser's rename threw after `flutter run` had already been spawned,
     // orphaning the process with no state file to find it by.
-    final tmp = File('${file.path}.$pid.tmp');
+    final tmp = File('${file.path}.$pid.${_writes++}.tmp');
     await tmp.writeAsString(jsonEncode(data));
     await tmp.rename(file.path);
   }

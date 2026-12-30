@@ -313,6 +313,105 @@ void main() {
       expect(harness.stub.didConnect, isTrue);
     });
 
+    group('a session recorded without its address', () {
+      late Directory home;
+      late DowelRegistry registry;
+
+      setUp(() async {
+        home = Directory.systemTemp.createTempSync('dowel_mcp_uri_');
+        StateFile.debugHomeOverride = home.path;
+        StateFile.debugProjectRootOverride = Directory.current.path;
+        registry = DowelRegistry()
+          ..registerMcpToolsFor(
+            _FakeMcpProvider(
+              providerName: 'tapir',
+              tools: [_tool('tapir_snap', extensionMethod: 'ext.tapir.snap')],
+            ),
+          );
+        await StateFile.write(<String, dynamic>{
+          'pid': 4242,
+          'vmServiceUri': null,
+          'booting': true,
+          'projectRoot': Directory.current.path,
+        });
+      });
+
+      tearDown(() {
+        StateFile.debugHomeOverride = null;
+        StateFile.debugProjectRootOverride = null;
+        home.deleteSync(recursive: true);
+      });
+
+      void announce() =>
+          File('${File(StateFile.path).parent.path}/flutter-dev.log')
+              .writeAsStringSync(
+                'A Dart VM Service on macOS is available at: '
+                'http://127.0.0.1:8183/AbC=/\n',
+              );
+
+      test('connects during initialize from the run log', () async {
+        announce();
+        final List<String> dialled = [];
+        final stub = _StubVmServiceClient();
+
+        final harness = await _TestHarness.build(
+          registry: registry,
+          filter: McpFilterConfig.empty(),
+          stateReader: StateFile.read,
+          vmClientFactory: (String uri) {
+            dialled.add(uri);
+            return stub;
+          },
+        );
+        addTearDown(harness.dispose);
+
+        expect(dialled, ['ws://127.0.0.1:8183/AbC=/ws']);
+        expect(stub.didConnect, isTrue);
+        expect(
+          (await StateFile.read())!['vmServiceUri'],
+          'ws://127.0.0.1:8183/AbC=/ws',
+        );
+      });
+
+      test('comes up when the address cannot be recorded', () async {
+        announce();
+        // A directory where the record belongs: the rename over it throws.
+        final Map<String, dynamic> session = (await StateFile.read())!;
+        File(StateFile.path).deleteSync();
+        Directory(StateFile.path).createSync();
+
+        final harness = await _TestHarness.build(
+          registry: registry,
+          filter: McpFilterConfig.empty(),
+          stateReader: () async => session,
+        );
+        addTearDown(harness.dispose);
+
+        expect((await harness.connection.listTools()).tools, isNotEmpty);
+      });
+
+      test('connects on the first call once the log has it', () async {
+        final harness = await _TestHarness.build(
+          registry: registry,
+          filter: McpFilterConfig.empty(),
+          stubResponses: <String, Object?>{
+            'ext.tapir.snap': <String, dynamic>{'ok': true},
+          },
+          stateReader: StateFile.read,
+        );
+        addTearDown(harness.dispose);
+        expect(harness.stub.didConnect, isFalse);
+
+        announce();
+        final result = await harness.connection.callTool(
+          CallToolRequest(name: 'tapir_snap', arguments: const {}),
+        );
+
+        expect(result.isError, isNot(isTrue));
+        expect(harness.stub.didConnect, isTrue);
+      });
+    });
+
     test(
       'lazy-reconnect serializes via memoized future under concurrent dispatch',
       () async {

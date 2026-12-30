@@ -68,7 +68,7 @@ Command dispatch (`dart run dowel <cmd>`):
 1. `bin/dowel.dart` calls `runDowel` (`lib/src/console/run_dowel.dart`), which strips `--state` first (`_consumeStateFlag`).
 2. When a consumer wrapper exists and the command is not in `_bypassDelegation` (`commands:refresh`, `install`, `plugins:refresh`: the commands that rewrite or replace the files the wrapper imports), it re-invokes `dart run :dispatcher <args>` and stops.
 3. Otherwise it fills a `DowelRegistry` from `_builtinCommands`, `baseProviders` and `autoProviders()`; `registerMcpToolsFor` runs only with `collectMcpTools`.
-4. `DowelApplication.dispatch` (`lib/src/console/dowel_application.dart`) parses with the command's `CommandSignature`, then switches on `command.boot`. `CommandBoot.connected` reads `StateFile`, runs `sessionOwnershipError`, restores `vmServiceUri` from the log when `start` was cut short (`vmServiceUriFromLog`), connects `VmServiceClient` and calls `handle`.
+4. `DowelApplication.dispatch` (`lib/src/console/dowel_application.dart`) parses with the command's `CommandSignature`, then switches on `command.boot`. `CommandBoot.connected` reads `StateFile`, runs `sessionOwnershipError`, restores `vmServiceUri` from the log when `start` was cut short (`recoverVmServiceUri`, which the MCP server calls too), connects `VmServiceClient` and calls `handle`.
 
 Start (`start`):
 

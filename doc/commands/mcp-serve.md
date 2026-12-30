@@ -64,8 +64,11 @@ All four flags are **repeatable**. Each can also be set via environment variable
 ## Soft-Fail Behaviour
 
 The server does **not** require a running Flutter app at startup. When
-the session is absent or contains no `vmServiceUri`, initialisation
-completes normally: all tools register and the server stays online.
+the session is absent, initialisation completes normally: all tools
+register and the server stays online. A session without a `vmServiceUri`,
+which a `start` cut short leaves behind, gets the address from its run log:
+the server records it in the session and connects. While the log has none,
+initialisation completes without a connection as well.
 The tools are registered before the handshake and never change, so the server sends no
 `notifications/tools/list_changed`.
 
@@ -73,8 +76,9 @@ Tool calls that need the VM Service attempt a **lazy reconnect** on first
 invocation:
 
 - Dispatch checks whether the server holds a VM Service client.
-- If it holds none, a single shared in-flight future reads the session,
-  connects the WebSocket, and captures the main isolate ID.
+- If it holds none, a single shared in-flight future reads the session (and,
+  when that has no address, the run log as above), connects the WebSocket,
+  and captures the main isolate ID.
 - Concurrent calls that arrive during the reconnect await the same future,
   preventing a client-leak race.
 - On failure, dispatch returns `isError: true` with an actionable message:

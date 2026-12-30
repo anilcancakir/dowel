@@ -1,6 +1,6 @@
 # dowel_tinker reference
 
-`dowel_tinker { eval: "<expr>" }` evaluates one Dart expression in the running app's root library through the VM Service `evaluate` RPC; the CLI form is `./bin/dowel tinker --eval=<expr>`. It needs a session with a `vmServiceUri`.
+`dowel_tinker { eval: "<expr>" }` evaluates one Dart expression in the running app's root library through the VM Service `evaluate` RPC; the CLI form is `./bin/dowel tinker --eval=<expr>`. It needs a session with a `vmServiceUri`, recorded or in its run log.
 
 ## Contents
 
