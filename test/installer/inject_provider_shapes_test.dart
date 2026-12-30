@@ -43,7 +43,7 @@ class _SilentStubDriver implements StubDriver {
 /// is written in, plus the silent-failure behaviour that made a mismatch
 /// invisible.
 ///
-/// Both shapes exist in the wild: `uptizm` writes `(app) =>` and `watchools`
+/// Both shapes exist in the wild: `uptizm` writes `(app) =>` and another app
 /// writes `(MagicApp app) =>`. The type annotation is optional in Dart, so
 /// neither is wrong, and a pattern that admits only one of them meant every
 /// plugin install against the other injected nothing while reporting Success.
@@ -110,7 +110,7 @@ const Map<String, dynamic> appConfig = <String, dynamic>{
       expect(pattern.hasMatch(appConfig('app')), isTrue);
     });
 
-    test('the typed form, as watchools writes it', () {
+    test('the typed form', () {
       final pattern = providerPattern(tempDir);
 
       expect(pattern.hasMatch(appConfig('MagicApp app')), isTrue);
