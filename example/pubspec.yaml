@@ -38,7 +38,7 @@ dependencies:
 
   dowel:
     path: ..
-    version: 1.2.1
+    version: 1.3.0
 
   awesome_plugin:
     path: ./packages/awesome_plugin

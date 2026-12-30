@@ -8,6 +8,8 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
 ### Added
 
 - **`recoverVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. For a `state` without an address it answers null and writes nothing when the session was stopped or replaced since the read, or when `state` came from the shared pointer. A recorded address is returned unchecked, so call `sessionOwnershipError` first when the app has to be this project's. (`lib/src/state/recover_vm_service_uri.dart`)
@@ -598,7 +600,8 @@ Both write through `.tmp` + atomic rename; never hand-edit.
 
 ---
 
-[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.2.1...HEAD
+[Unreleased]: https://github.com/anilcancakir/dowel/compare/1.3.0...HEAD
+[1.3.0]: https://github.com/anilcancakir/dowel/compare/1.2.1...1.3.0
 [1.2.1]: https://github.com/anilcancakir/dowel/compare/1.2.0...1.2.1
 [1.2.0]: https://github.com/anilcancakir/dowel/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/anilcancakir/dowel/compare/1.0.5...1.1.0
