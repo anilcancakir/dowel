@@ -10,7 +10,7 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ### Added
 
-- **`recoverVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. It answers null and writes nothing when the session was stopped or replaced since `state` was read, or when `state` came from the shared pointer. (`lib/src/state/recover_vm_service_uri.dart`)
+- **`recoverVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. For a `state` without an address it answers null and writes nothing when the session was stopped or replaced since the read, or when `state` came from the shared pointer. A recorded address is returned unchecked, so call `sessionOwnershipError` first when the app has to be this project's. (`lib/src/state/recover_vm_service_uri.dart`)
 
 ### Fixed
 

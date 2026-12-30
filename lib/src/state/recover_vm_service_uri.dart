@@ -10,9 +10,14 @@ import 'vm_service_log.dart';
 /// client gives up at 60s and an iOS build routinely takes longer, so the URI
 /// lands in the log after the process that was going to write it is gone.
 ///
-/// Null while the log has none, and when this project's session file does not
-/// hold [state] any more: it was stopped or replaced since the read, or the
-/// read fell back to the shared pointer. Nothing is written then.
+/// A [state] without an address answers null while the log has none, and when
+/// this project's session file does not hold it any more: it was stopped or
+/// replaced since the read, or the read fell back to the shared pointer.
+/// Nothing is written then.
+///
+/// A recorded address is returned as it is, also one of another project that
+/// the read took from the shared pointer: a caller that needs its own project's
+/// app checks `sessionOwnershipError` first.
 Future<String?> recoverVmServiceUri(Map<String, dynamic> state) async {
   final String? recorded = _uriOf(state);
   if (recorded != null) return recorded;

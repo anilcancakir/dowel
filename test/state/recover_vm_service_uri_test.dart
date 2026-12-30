@@ -41,6 +41,11 @@ void main() {
     final Map<String, dynamic>? healed = await StateFile.read();
     expect(healed!['vmServiceUri'], 'ws://127.0.0.1:8183/AbC=/ws');
     expect(healed.containsKey('booting'), isFalse);
+    // The shared pointer still names this session, so it follows.
+    expect(
+      jsonDecode(File(StateFile.legacyPointerPath).readAsStringSync()),
+      healed,
+    );
   });
 
   test('keeps a recorded address, whatever the log says', () async {
