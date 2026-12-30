@@ -421,7 +421,7 @@ void main() {
           expect(
             result.err,
             contains(
-              'ext.watchools.player is not registered in the running app yet',
+              'ext.example.player is not registered in the running app yet',
             ),
           );
           expect(result.err, isNot(contains('#0')), reason: 'no stack trace');
@@ -460,7 +460,7 @@ class _ExtensionCommand extends DowelCommand {
 
   @override
   Future<int> handle(DowelContext ctx) async {
-    await ctx.callExtension<Object?>('ext.watchools.player');
+    await ctx.callExtension<Object?>('ext.example.player');
     return 0;
   }
 }

@@ -494,7 +494,7 @@ final class PluginInstaller {
     //
     // The parameter's type is optional in the pattern, because it is optional
     // in Dart and both spellings are in use across real apps: `uptizm`'s
-    // `lib/config/app.dart:37` writes `(app) =>` and `watchools`'
+    // `lib/config/app.dart:37` writes `(app) =>` and another's
     // `lib/config/app.dart:23` writes `(MagicApp app) =>`. The regex used to
     // require the bare form, so every plugin install against the second shape
     // injected nothing and reported InstallSuccess.
