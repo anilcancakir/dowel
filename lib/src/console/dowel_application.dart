@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:args/args.dart';
 
 import '../helpers/console_style.dart';
+import '../state/session_vm_service_uri.dart';
 import '../state/state_file.dart';
-import '../state/vm_service_log.dart';
 import '../vm/extension_not_registered_exception.dart';
 import '../vm/vm_service_client.dart';
 import 'dowel_command.dart';
@@ -148,21 +148,9 @@ final class DowelApplication {
     }
 
     // A `start` cut short by its caller records the session without the URI
-    // (see StartCommand.bootingState): the MCP client gives up at 60s and an
-    // iOS build routinely takes longer, so the URI lands in the log after the
-    // process that was going to write it is gone. Read it back and keep it,
-    // rather than making the operator hand-write the file.
-    String? wsUri = state['vmServiceUri'] as String?;
-    if (wsUri == null) {
-      wsUri = vmServiceUriFromLog(
-        File('${File(StateFile.path).parent.path}/flutter-dev.log'),
-      );
-      if (wsUri != null) {
-        await StateFile.write(
-          <String, dynamic>{...state, 'vmServiceUri': wsUri}..remove('booting'),
-        );
-      }
-    }
+    // (see StartCommand.bootingState): read it back from the log rather than
+    // making the operator hand-write the file.
+    final String? wsUri = await sessionVmServiceUri(state);
     if (wsUri == null) {
       final Object? pid = state['pid'];
       final bool alive = pid is int && processAlive(pid);

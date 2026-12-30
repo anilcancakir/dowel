@@ -16,6 +16,7 @@ import '../console/dowel_registry.dart';
 import '../console/dowel_version.dart';
 import '../commands/start_command.dart';
 import '../console/command_boot.dart';
+import '../state/session_vm_service_uri.dart';
 import '../state/state_file.dart';
 import '../vm/vm_service_client.dart';
 import '../vm/web_server_evaluate_gap.dart';
@@ -149,9 +150,8 @@ final class McpServer extends MCPServer with ToolsSupport {
     //    message. This lets MCP clients (Claude Code, Cursor, Windsurf) stay
     //    connected across the natural dev cycle of starting / stopping the
     //    Flutter app without having to reconnect the server every time.
-    final state = await _stateReader();
-    final wsUri = state?['vmServiceUri'] as String?;
-    if (wsUri != null && wsUri.isNotEmpty) {
+    final wsUri = await _sessionUri();
+    if (wsUri != null) {
       try {
         await _connect(wsUri);
       } catch (e) {
@@ -467,20 +467,27 @@ final class McpServer extends MCPServer with ToolsSupport {
   }
 
   /// Single in-flight connect attempt shared across concurrent tool calls.
-  /// Reads state.json and connects to the URI it records. Throws on any
-  /// failure so the calling dispatch surfaces an actionable error; the
+  /// Connects to the URI of the session. Throws on any failure so the
+  /// calling dispatch surfaces an actionable error; the
   /// [_reconnecting] finally clears the guard so the next dispatch retries
   /// cleanly.
   Future<void> _lazyReconnect() async {
-    final state = await _stateReader();
-    final wsUri = state?['vmServiceUri'] as String?;
-    if (wsUri == null || wsUri.isEmpty) {
+    final wsUri = await _sessionUri();
+    if (wsUri == null) {
       // No state file (or no URI) means no Flutter app running. Stay null;
       // dispatch falls through to the actionable error below.
       return;
     }
     await _connect(wsUri);
     stderr.writeln('[dowel_mcp] lazy-connected to VM Service at $wsUri');
+  }
+
+  // The address of the session's app, read from its run log when a `start` cut
+  // short by its caller recorded none.
+  Future<String?> _sessionUri() async {
+    final state = await _stateReader();
+
+    return state == null ? null : sessionVmServiceUri(state);
   }
 
   // Connects one client to [wsUri] and makes it the live one.

@@ -8,6 +8,15 @@ This project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- **`sessionVmServiceUri(state)` gives a plugin the VM Service address of a session.** It answers the recorded address, or the last one the session's run log announced, which it then records. It answers null and writes nothing when the session was stopped or replaced since `state` was read, or when `state` came from the shared pointer. (`lib/src/state/session_vm_service_uri.dart`)
+
+### Fixed
+
+- **The MCP server connects to an app whose `start` was cut short.** Such a session has no `vmServiceUri`, and only the CLI read the address back from the run log, so every plugin tool and `dowel_tinker` answered "run dowel start" while the app was running. The server now reads it the same way, when it starts and on the next call. (`lib/src/mcp/mcp_server.dart`)
+- **Reading the address back no longer overwrites a newer session record.** A `start` that finished in between kept its address but lost `readyAt`, and a session stopped in between came back. The record is read again before the write. A log with malformed bytes no longer hides the address. (`lib/src/state/session_vm_service_uri.dart`, `lib/src/state/vm_service_log.dart`)
+
 ## [1.2.1] - 2026-12-25
 
 ### Fixed

@@ -41,7 +41,8 @@ String? vmServiceUriFromLog(File logFile) {
   if (!logFile.existsSync()) return null;
   final String contents;
   try {
-    contents = logFile.readAsStringSync();
+    // Malformed bytes are app output, not a reason to lose the announcement.
+    contents = utf8.decode(logFile.readAsBytesSync(), allowMalformed: true);
   } on FileSystemException {
     return null;
   }
