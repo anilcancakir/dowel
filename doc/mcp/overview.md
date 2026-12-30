@@ -119,9 +119,10 @@ the CLI REPL host for `dart run dowel tinker`, but its MCP surface is now the su
 
 `dowel start` writes a JSON file per project at `~/.dowel/sessions/<hash>/state.json` (the path is machine-local and
 user-scoped). The MCP server reads this file during `initialize` to discover the running Flutter
-app's VM Service WebSocket URI. If the file is absent or lacks a `vmServiceUri` key, the server
-stays online and registers all tools, but VM Service dispatch calls return an actionable error until
-the app is started.
+app's VM Service WebSocket URI. When a `start` cut short recorded none, the server takes the URI
+from the session's run log and records it. If the file is absent, or the log has no URI either, the
+server stays online and registers all tools, but VM Service dispatch calls return an actionable error
+until the app is up.
 
 The state file holds one record per project: a second start in the same project is refused while its app runs, and another project gets a session of its own. It lives under your home
 directory, outside the project, so it is never committed to version control.
